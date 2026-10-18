@@ -38,7 +38,10 @@ void journal_days_add(JournalDays *d, int day, uint32_t distance_m) {
       return;
     }
 
-    if (free_slot < 0 && (e->day == 0 || e->day + (DAYS_WINDOW - 1) < day)) {
+    if (free_slot < 0 &&
+        (e->day == 0 ||
+         e->day + (DAYS_WINDOW - 1) < day ||
+         e->day > day)) {
       free_slot = i;
     }
 
