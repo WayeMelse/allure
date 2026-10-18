@@ -103,6 +103,33 @@ static void test_week_and_usage(void) {
   assert(HAS(run(&s, &st, &d, 12), ACH_VETERAN));
 }
 
+static void test_endurance_and_zones(void) {
+  JournalSession s = base();
+  JournalStats st;
+  JournalDays d;
+  uint16_t m;
+
+  memset(&st, 0, sizeof(st));
+  memset(&d, 0, sizeof(d));
+
+  s.active_seconds = 2699;
+  assert(!HAS(run(&s, &st, &d, 12), ACH_ENDURANCE));
+  s.active_seconds = 2700;
+  assert(HAS(run(&s, &st, &d, 12), ACH_ENDURANCE));
+
+  s.zone_seconds[0] = 1;
+  s.zone_seconds[1] = 1;
+  s.zone_seconds[2] = 1;
+  s.zone_seconds[3] = 1;
+  assert(!HAS(run(&s, &st, &d, 12), ACH_ZONE_EXPLORER));
+
+  s.zone_seconds[4] = 1;
+  m = run(&s, &st, &d, 12);
+  assert(HAS(m, ACH_ZONE_EXPLORER));
+  assert(HAS(m, ACH_ENDURANCE));
+  assert(journal_top_achievement(m) == ACH_ZONE_EXPLORER);
+}
+
 int main(void) {
   assert(journal_day_number(1970, 1, 1) == 0);
   assert(journal_day_number(2000, 1, 1) == 10957);
@@ -112,6 +139,7 @@ int main(void) {
   test_simple();
   test_session();
   test_week_and_usage();
+  test_endurance_and_zones();
   printf("OK : achievements\n");
   return 0;
 }

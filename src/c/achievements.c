@@ -65,6 +65,13 @@ uint16_t achievements_compute(const JournalSession *s,
     r |= BIT(ACH_FIRE_STARTER);
   }
   if (s->redline_seconds > 300) r |= BIT(ACH_REDLINE);
+  if (s->active_seconds >= 2700) r |= BIT(ACH_ENDURANCE);
+
+  if (s->zone_seconds[0] > 0 && s->zone_seconds[1] > 0 &&
+      s->zone_seconds[2] > 0 && s->zone_seconds[3] > 0 &&
+      s->zone_seconds[4] > 0) {
+    r |= BIT(ACH_ZONE_EXPLORER);
+  }
 
   if (st->first_use != 0 && s->start_time > st->first_use) {
     uint32_t used = (s->start_time - st->first_use) / DAY_SECONDS;
