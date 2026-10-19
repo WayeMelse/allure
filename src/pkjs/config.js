@@ -126,6 +126,46 @@ var GOALS_TEXTS = {
 };
 var tg = GOALS_TEXTS[language] || GOALS_TEXTS.en;
 
+var GRAPH_TEXTS = {
+  "en": {
+    "title": "Graphs",
+    "label": "Heart-rate graph: time window",
+    "unlimited": "Unlimited",
+    "hint": "Limited windows show the latest active minutes. Unlimited shows the whole session."
+  },
+  "fr": {
+    "title": "Graphiques",
+    "label": "Graphique FC : dur\u00e9e affich\u00e9e",
+    "unlimited": "Illimit\u00e9",
+    "hint": "Les fen\u00eatres montrent les derni\u00e8res minutes actives. Illimit\u00e9 affiche toute la s\u00e9ance."
+  },
+  "de": {
+    "title": "Diagramme",
+    "label": "Herzfrequenzdiagramm: Zeitfenster",
+    "unlimited": "Unbegrenzt",
+    "hint": "Zeitfenster zeigen die letzten aktiven Minuten. Unbegrenzt zeigt die gesamte Einheit."
+  },
+  "es": {
+    "title": "Gr\u00e1ficos",
+    "label": "Gr\u00e1fico de frecuencia card\u00edaca: duraci\u00f3n",
+    "unlimited": "Sin l\u00edmite",
+    "hint": "Las ventanas muestran los \u00faltimos minutos activos. Sin l\u00edmite muestra toda la sesi\u00f3n."
+  },
+  "it": {
+    "title": "Grafici",
+    "label": "Grafico della frequenza cardiaca: durata",
+    "unlimited": "Illimitato",
+    "hint": "Le finestre mostrano gli ultimi minuti attivi. Illimitato mostra tutta la sessione."
+  },
+  "pt": {
+    "title": "Gr\u00e1ficos",
+    "label": "Gr\u00e1fico da frequ\u00eancia card\u00edaca: dura\u00e7\u00e3o",
+    "unlimited": "Ilimitado",
+    "hint": "As janelas mostram os \u00faltimos minutos ativos. Ilimitado mostra toda a sess\u00e3o."
+  }
+};
+var tgraph = GRAPH_TEXTS[language] || GRAPH_TEXTS.en;
+
 module.exports = [
   { "type": "heading", "defaultValue": "Allure" },
   { "type": "text", "defaultValue": t.intro },
@@ -155,6 +195,26 @@ module.exports = [
         "defaultValue": true },
       { "type": "toggle", "messageKey": "HideHourZero", "label": tc.hideZero,
         "defaultValue": false }
+    ]
+  },
+  {
+    "type": "section",
+    "items": [
+      { "type": "heading", "defaultValue": tgraph.title },
+      {
+        "type": "select",
+        "messageKey": "HrGraphMinutes",
+        "label": tgraph.label,
+        "defaultValue": "0",
+        "serializeValueAs": "integer",
+        "options": [
+          { "label": "15 min", "value": "15" },
+          { "label": "30 min", "value": "30" },
+          { "label": "1 h", "value": "60" },
+          { "label": tgraph.unlimited, "value": "0" }
+        ]
+      },
+      { "type": "text", "defaultValue": tgraph.hint }
     ]
   },
   {

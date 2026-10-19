@@ -31,12 +31,13 @@ typedef enum {
   METRIC_HEART_RATE,
   METRIC_HEART_RATE_GRAPH,
   METRIC_PACE,
-  METRIC_PACE_GRAPH,
+  METRIC_ZONE_HISTORY,
   METRIC_SPEED,
   METRIC_COUNT
 } WorkoutMetric;
 
 #define MINIMUM_SESSION_SECONDS 120
+#define MAXIMUM_SESSION_SECONDS (18u * 60u * 60u)
 // 1 = ligne de debug du score d'effort dans le resume (ne jamais commiter a 1).
 #define EFFORT_DEBUG 0
 #define SUMMARY_SCROLL_STEP 72
@@ -152,6 +153,10 @@ typedef struct {
 
 static ClockSettings s_clock = { .use_12h = 0, .show_ampm = 1 };
 static GFont s_clock_font = NULL;
+
+// Fenetre du graphique FC : minutes actives, 0 = toute la seance.
+#define GRAPH_SETTINGS_PERSIST_KEY 8
+static int32_t s_hr_graph_minutes = 0;
 
 // Alertes (vibration et son), reglees sur le telephone (cle 5).
 #define ALERT_PERSIST_KEY 5
@@ -293,8 +298,24 @@ static JournalSession s_journal;
 static uint16_t s_journal_redline_current = 0;
 // Durees des passages : memoire seulement, indexees par evenement.
 static uint16_t s_journal_zone_duration[JOURNAL_MAX_EVENTS];
-static uint16_t s_journal_zone_pass_seconds = 0;
 static int s_journal_zone_pass_index = -1;
+
+#define ZONE_CONFIRM_SECONDS 120
+#define ZONE_HISTORY_CAPACITY 8
+
+typedef struct {
+  uint32_t start_seconds;
+  uint32_t duration_seconds;
+  uint8_t zone;
+} ZonePass;
+
+// Historique recent independant du budget des evenements du Journal.
+static ZonePass s_zone_passes[ZONE_HISTORY_CAPACITY];
+static int s_zone_pass_count = 0;
+static uint32_t s_zone_totals_seconds[JOURNAL_ZONE_COUNT];
+static int s_zone_candidate = -1;
+static uint16_t s_zone_candidate_seconds = 0;
+static uint32_t s_zone_candidate_start_seconds = 0;
 static JournalGoals s_goals;
 static time_t s_session_start_time = 0;
 static time_t s_session_end_time = 0;
@@ -306,8 +327,6 @@ static bool s_session_units_imperial = false;
 static int s_session_zone_limits[4];
 static int s_session_start_hour = 0;
 static int s_session_start_day = 0;
-static int s_journal_zone_event = -1;
-static int s_journal_zone_event_second = 0;
 static int s_journal_zone_events = 0;
 static int s_journal_borne_done = 0;
 static int s_journal_borne_events = 0;
@@ -699,6 +718,13 @@ typedef struct {
 
 static WorkoutGraphPoint s_graph_points[GRAPH_POINT_CAPACITY];
 static int s_graph_count = 0;
+
+// 1 h a 30 s par point, avec le point de bord et un point precedent.
+#define GRAPH_RECENT_CAPACITY 122
+static WorkoutGraphPoint s_graph_recent[GRAPH_RECENT_CAPACITY];
+static int s_graph_recent_count = 0;
+static int s_graph_recent_next = 0;
+
 static int s_graph_best_pace = 0;
 static int s_graph_slowest_pace = 0;
 
@@ -706,9 +732,38 @@ static int s_graph_slowest_pace = 0;
 static int64_t s_graph_distance_cm[3];
 static int s_graph_distance_count = 0;
 
+static void workout_graph_recent_append(WorkoutGraphPoint point) {
+  s_graph_recent[s_graph_recent_next] = point;
+  s_graph_recent_next = (s_graph_recent_next + 1) % GRAPH_RECENT_CAPACITY;
+  if (s_graph_recent_count < GRAPH_RECENT_CAPACITY) {
+    s_graph_recent_count++;
+  }
+}
+
+static int workout_graph_view_count(void) {
+  return s_hr_graph_minutes > 0 ? s_graph_recent_count : s_graph_count;
+}
+
+static const WorkoutGraphPoint *workout_graph_view_point(int index) {
+  if (s_hr_graph_minutes == 0) {
+    return &s_graph_points[index];
+  }
+  int first = (s_graph_recent_next + GRAPH_RECENT_CAPACITY
+               - s_graph_recent_count) % GRAPH_RECENT_CAPACITY;
+  return &s_graph_recent[(first + index) % GRAPH_RECENT_CAPACITY];
+}
+
+static uint32_t workout_graph_view_start(uint32_t end) {
+  uint32_t seconds = (uint32_t) s_hr_graph_minutes * 60;
+  return seconds > 0 && end > seconds ? end - seconds : 0;
+}
+
 static void workout_graph_reset(void) {
   s_graph_count = 1;
   s_graph_points[0] = (WorkoutGraphPoint) {0, 0, 0};
+  s_graph_recent_count = 0;
+  s_graph_recent_next = 0;
+  workout_graph_recent_append(s_graph_points[0]);
   s_graph_best_pace = 0;
   s_graph_slowest_pace = 0;
   s_graph_distance_count = 1;
@@ -778,11 +833,13 @@ static void workout_graph_sample(void) {
     bpm = 0;
   }
 
-  s_graph_points[s_graph_count++] = (WorkoutGraphPoint) {
+  WorkoutGraphPoint point = {
     .active_seconds = (uint32_t) s_elapsed_seconds,
     .bpm = (uint16_t) bpm,
     .pace_seconds_km = (uint16_t) pace
   };
+  s_graph_points[s_graph_count++] = point;
+  workout_graph_recent_append(point);
 }
 
 static int get_average_bpm(void) {
@@ -928,54 +985,142 @@ static GColor get_heart_rate_color(int bpm) {
   return zone_colors[get_heart_rate_zone(bpm)];
 }
 
-static void workout_graph_draw(
+static void workout_zone_history_draw(
     GContext *ctx, GRect bounds, int16_t content_width, int16_t top) {
-  bool is_hr = s_current_metric == METRIC_HEART_RATE_GRAPH;
-  int minimum = 80;
-  int maximum = 180;
-
-  if (is_hr) {
-    // Garde 80 et 180 comme reperes, mais ne coupe pas une FC hors plage.
-    for (int i = 0; i < s_graph_count; i++) {
-      int bpm = s_graph_points[i].bpm;
-      if (bpm == 0) {
-        continue;
-      }
-      if (bpm < minimum) {
-        minimum = bpm;
-      }
-      if (bpm > maximum) {
-        maximum = bpm;
-      }
-    }
-  } else if (s_graph_best_pace > 0) {
-    minimum = s_graph_best_pace * 95 / 100;
-    maximum = (s_graph_slowest_pace * 105 + 99) / 100;
-    if (maximum < minimum + 60) {
-      maximum = minimum + 60;
-    }
-  } else {
-    minimum = 0;
-    maximum = 60;
-  }
-
-  char label[64];
-  if (is_hr) {
-    snprintf(label, sizeof(label), "%s (bpm)",
-             tr(STR_LABEL_HEART_RATE));
-  } else {
-    snprintf(label, sizeof(label), "%s (min%s)",
-             tr(STR_LABEL_PACE), get_pace_unit());
-  }
-
+  static const GColor colors[JOURNAL_ZONE_COUNT] = {
+    COLOR_LEVEL_1, COLOR_LEVEL_2, COLOR_LEVEL_3, COLOR_LEVEL_4, COLOR_LEVEL_5
+  };
   GFont font = fonts_get_system_font(FONT_KEY_GOTHIC_14);
   graphics_context_set_text_color(ctx, GColorBlack);
   graphics_draw_text(
-      ctx, label, font,
-      GRect(0, top + 2, content_width, 20),
+      ctx, tr(STR_LABEL_ZONE_HISTORY), font,
+      GRect(6, top + 2, content_width - 72, 20),
+      GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft, NULL);
+
+  int count = s_zone_pass_count;
+  if (count > ZONE_HISTORY_CAPACITY) {
+    count = ZONE_HISTORY_CAPACITY;
+  }
+  if (count <= 0) {
+    graphics_draw_text(
+        ctx, tr(STR_SENSOR_UNAVAILABLE), font,
+        GRect(6, top + 38, content_width - 12, 54),
+        GTextOverflowModeWordWrap, GTextAlignmentCenter, NULL);
+    return;
+  }
+
+  uint32_t longest = 0;
+  for (int i = 0; i < count; i++) {
+    if (s_zone_passes[i].duration_seconds > longest) {
+      longest = s_zone_passes[i].duration_seconds;
+    }
+  }
+  // Meme echelle pour toutes les barres, par paliers de deux minutes.
+  uint64_t scale = (((uint64_t) longest + 119) / 120) * 120;
+  if (scale < 120) {
+    scale = 120;
+  }
+  char scale_text[24];
+  snprintf(scale_text, sizeof(scale_text), "%lu min",
+           (unsigned long) (scale / 60));
+  graphics_draw_text(
+      ctx, scale_text, font,
+      GRect(content_width - 66, top + 2, 60, 20),
+      GTextOverflowModeTrailingEllipsis, GTextAlignmentRight, NULL);
+
+  const int16_t graph_top = top + 26;
+  const int16_t bottom = bounds.size.h - 26;
+  const int16_t height = bottom - graph_top;
+  const int16_t gap = 4;
+  const int16_t bar_width =
+      (content_width - 12 - gap * (count - 1)) / count;
+  if (height <= 0 || bar_width <= 0) {
+    return;
+  }
+  const int16_t total_width =
+      count * bar_width + gap * (count - 1);
+  const int16_t left = (content_width - total_width) / 2;
+  const int16_t right = left + total_width - 1;
+
+  graphics_context_set_stroke_width(ctx, 1);
+  graphics_context_set_stroke_color(ctx, GColorLightGray);
+  graphics_draw_line(ctx, GPoint(left, graph_top), GPoint(right, graph_top));
+  graphics_draw_line(
+      ctx, GPoint(left, graph_top + height / 2),
+      GPoint(right, graph_top + height / 2));
+  graphics_draw_line(ctx, GPoint(left, bottom), GPoint(right, bottom));
+
+  for (int i = 0; i < count; i++) {
+    const ZonePass *pass = &s_zone_passes[i];
+    if (pass->zone >= JOURNAL_ZONE_COUNT || pass->duration_seconds == 0) {
+      continue;
+    }
+    int16_t x = left + i * (bar_width + gap);
+    int16_t bar_height =
+        (int16_t) ((uint64_t) pass->duration_seconds * height / scale);
+    if (bar_height < 1) {
+      bar_height = 1;
+    }
+    graphics_context_set_fill_color(ctx, colors[pass->zone]);
+    graphics_fill_rect(
+        ctx, GRect(x, bottom - bar_height, bar_width, bar_height),
+        0, GCornerNone);
+    if (i == count - 1) {
+      // Souligne le passage courant sans cacher sa couleur.
+      graphics_context_set_stroke_color(ctx, GColorBlack);
+      graphics_draw_line(
+          ctx, GPoint(x, bottom + 3), GPoint(x + bar_width - 1, bottom + 3));
+    }
+  }
+
+  const ZonePass *latest = &s_zone_passes[count - 1];
+  if (latest->zone < JOURNAL_ZONE_COUNT) {
+    char current_text[48];
+    snprintf(current_text, sizeof(current_text), "%s %lu:%02lu",
+             tr(STR_WORKOUT_ZONE_1 + latest->zone),
+             (unsigned long) (latest->duration_seconds / 60),
+             (unsigned long) (latest->duration_seconds % 60));
+    graphics_context_set_text_color(ctx, GColorBlack);
+    graphics_draw_text(
+        ctx, current_text, font,
+        GRect(6, bottom + 7, content_width - 12, 19),
+        GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
+  }
+}
+
+static void workout_graph_draw(
+    GContext *ctx, GRect bounds, int16_t content_width, int16_t top) {
+  uint32_t end = s_elapsed_seconds > 0 ? (uint32_t) s_elapsed_seconds : 0;
+  uint32_t start = workout_graph_view_start(end);
+  uint32_t duration = end > start ? end - start : 1;
+  int count = workout_graph_view_count();
+  int minimum = 80;
+  int maximum = 180;
+
+  // Echelle Y calculee uniquement a partir de la fenetre visible.
+  for (int i = 0; i < count; i++) {
+    const WorkoutGraphPoint *sample = workout_graph_view_point(i);
+    if (sample->active_seconds < start || sample->active_seconds > end ||
+        sample->bpm == 0) {
+      continue;
+    }
+    if (sample->bpm < minimum) {
+      minimum = sample->bpm;
+    }
+    if (sample->bpm > maximum) {
+      maximum = sample->bpm;
+    }
+  }
+
+  char label[64];
+  snprintf(label, sizeof(label), "%s (bpm)", tr(STR_LABEL_HEART_RATE));
+  GFont font = fonts_get_system_font(FONT_KEY_GOTHIC_14);
+  graphics_context_set_text_color(ctx, GColorBlack);
+  graphics_draw_text(
+      ctx, label, font, GRect(0, top + 2, content_width, 20),
       GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
 
-  const int16_t left = is_hr ? 24 : 6;
+  const int16_t left = 24;
   const int16_t right = content_width - 6;
   const int16_t graph_top = top + 28;
   const int16_t bottom = bounds.size.h - 8;
@@ -990,61 +1135,53 @@ static void workout_graph_draw(
       ctx, GPoint(left, graph_top + height / 2),
       GPoint(right, graph_top + height / 2));
 
-  if (is_hr) {
-    int16_t y180 = bottom - (180 - minimum) * height / range;
-    int16_t y80 = bottom - (80 - minimum) * height / range;
-    graphics_draw_text(
-        ctx, "180", font, GRect(0, y180 - 8, 22, 18),
-        GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft, NULL);
-    graphics_draw_text(
-        ctx, "80", font, GRect(0, y80 - 12, 22, 18),
-        GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft, NULL);
-  }
+  int16_t y180 = bottom - (180 - minimum) * height / range;
+  int16_t y80 = bottom - (80 - minimum) * height / range;
+  graphics_draw_text(
+      ctx, "180", font, GRect(0, y180 - 8, 22, 18),
+      GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft, NULL);
+  graphics_draw_text(
+      ctx, "80", font, GRect(0, y80 - 12, 22, 18),
+      GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft, NULL);
 
   bool previous_valid = false;
   bool any_valid = false;
   bool latest_valid = false;
   GPoint previous = GPoint(0, 0);
   GPoint latest = GPoint(0, 0);
-  int duration = s_elapsed_seconds > 0 ? s_elapsed_seconds : 1;
 
   graphics_context_set_stroke_color(ctx, GColorBlack);
   graphics_context_set_stroke_width(ctx, 2);
   graphics_context_set_fill_color(ctx, GColorBlack);
 
-  for (int i = 0; i < s_graph_count; i++) {
-    const WorkoutGraphPoint *sample = &s_graph_points[i];
-    int value = is_hr ? sample->bpm : sample->pace_seconds_km;
-
-    latest_valid = value > 0;
+  for (int i = 0; i < count; i++) {
+    const WorkoutGraphPoint *sample = workout_graph_view_point(i);
+    if (sample->active_seconds < start || sample->active_seconds > end) {
+      continue;
+    }
+    latest_valid = sample->bpm > 0;
     if (!latest_valid) {
       previous_valid = false;
       continue;
     }
 
-    int16_t x = left + (int64_t) sample->active_seconds
+    int16_t x = left + (int64_t) (sample->active_seconds - start)
         * (right - left) / duration;
-    int16_t y = is_hr
-        ? bottom - (value - minimum) * height / range
-        : graph_top + (value - minimum) * height / range;
-
+    int16_t y = bottom - (sample->bpm - minimum) * height / range;
     GPoint point = GPoint(x, y);
     if (previous_valid) {
       graphics_draw_line(ctx, previous, point);
     } else {
       graphics_fill_circle(ctx, point, 1);
     }
-
     previous = point;
     latest = point;
     previous_valid = true;
     any_valid = true;
   }
-
   if (latest_valid) {
     graphics_fill_circle(ctx, latest, 2);
   }
-
   if (!any_valid) {
     graphics_context_set_text_color(ctx, GColorBlack);
     graphics_draw_text(
@@ -1052,7 +1189,6 @@ static void workout_graph_draw(
         GRect(left, graph_top + height / 2 - 16, right - left, 32),
         GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
   }
-
   graphics_context_set_stroke_width(ctx, 1);
 }
 
@@ -1306,8 +1442,9 @@ static void workout_layer_update_proc(Layer *layer, GContext *ctx) {
         GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft, NULL);
   }
 
-  if (s_current_metric == METRIC_HEART_RATE_GRAPH ||
-      s_current_metric == METRIC_PACE_GRAPH) {
+  if (s_current_metric == METRIC_ZONE_HISTORY) {
+    workout_zone_history_draw(ctx, bounds, content_width, half_height);
+  } else if (s_current_metric == METRIC_HEART_RATE_GRAPH) {
     workout_graph_draw(ctx, bounds, content_width, half_height);
   } else {
     bool heart_rate_unavailable =
@@ -1421,11 +1558,105 @@ static void workout_layer_update_proc(Layer *layer, GContext *ctx) {
 
 // Debut effectif de la seance : l'heure est prise une seule fois ici, puis
 // reutilisee pour la frise, les succes et le tableau des 7 jours.
+static void journal_zone_candidate_reset(void) {
+  s_zone_candidate = -1;
+  s_zone_candidate_seconds = 0;
+  s_zone_candidate_start_seconds = 0;
+}
+
 static void journal_zone_pass_reset(void) {
-  s_journal_zone_event = -1;
-  s_journal_zone_event_second = 0;
-  s_journal_zone_pass_seconds = 0;
+  memset(s_zone_passes, 0, sizeof(s_zone_passes));
+  memset(s_zone_totals_seconds, 0, sizeof(s_zone_totals_seconds));
+  s_zone_pass_count = 0;
   s_journal_zone_pass_index = -1;
+  journal_zone_candidate_reset();
+}
+
+static void journal_zone_sync_duration(void) {
+  if (s_zone_pass_count > 0 && s_journal_zone_pass_index >= 0) {
+    uint32_t seconds = s_zone_passes[s_zone_pass_count - 1].duration_seconds;
+    s_journal_zone_duration[s_journal_zone_pass_index] =
+        (uint16_t) (seconds > UINT16_MAX ? UINT16_MAX : seconds);
+  }
+}
+
+static void journal_zone_sync_totals(void) {
+  // Le format persistant reste en uint16_t ; le suivi RAM ne sature pas a 18 h.
+  for (int zone = 0; zone < JOURNAL_ZONE_COUNT; zone++) {
+    uint32_t seconds = s_zone_totals_seconds[zone];
+    s_journal.zone_seconds[zone] =
+        (uint16_t) (seconds > UINT16_MAX ? UINT16_MAX : seconds);
+  }
+}
+
+static void journal_zone_begin_pass(int zone, uint32_t start, uint32_t seconds) {
+  if (s_zone_pass_count == ZONE_HISTORY_CAPACITY) {
+    memmove(s_zone_passes, s_zone_passes + 1,
+            (ZONE_HISTORY_CAPACITY - 1) * sizeof(s_zone_passes[0]));
+    s_zone_pass_count--;
+  }
+  s_zone_passes[s_zone_pass_count++] = (ZonePass) {
+    .start_seconds = start,
+    .duration_seconds = seconds,
+    .zone = (uint8_t) zone
+  };
+
+  s_journal_zone_pass_index = -1;
+  if (s_journal.event_count < JOURNAL_MAX_EVENTS &&
+      s_journal_zone_events < JOURNAL_MAX_ZONE_EVENTS) {
+    int index = s_journal.event_count;
+    uint16_t timestamp = (uint16_t) (start > UINT16_MAX ? UINT16_MAX : start);
+    if (journal_add_event(&s_journal, JE_ZONE, timestamp, (uint8_t) zone)) {
+      s_journal_zone_pass_index = index;
+      s_journal_zone_events++;
+    }
+  }
+  journal_zone_sync_duration();
+}
+
+static void journal_zone_track_tick(void) {
+  if (!s_heart_rate_available || s_heart_rate_zone < 0 ||
+      s_heart_rate_zone >= JOURNAL_ZONE_COUNT) {
+    journal_zone_candidate_reset();
+    return;
+  }
+
+  uint32_t second = s_elapsed_seconds > 0 ? (uint32_t) s_elapsed_seconds - 1 : 0;
+  int measured_zone = s_heart_rate_zone;
+  if (s_zone_pass_count == 0) {
+    // Premiere zone valide : point de depart immediat, sans attente de 120 s.
+    journal_zone_begin_pass(measured_zone, second, 0);
+  }
+
+  ZonePass *current = &s_zone_passes[s_zone_pass_count - 1];
+  int confirmed_zone = current->zone;
+  current->duration_seconds++;
+  s_zone_totals_seconds[confirmed_zone]++;
+
+  if (measured_zone == confirmed_zone) {
+    journal_zone_candidate_reset();
+  } else {
+    if (s_zone_candidate != measured_zone) {
+      s_zone_candidate = measured_zone;
+      s_zone_candidate_seconds = 0;
+      s_zone_candidate_start_seconds = second;
+    }
+    s_zone_candidate_seconds++;
+
+    if (s_zone_candidate_seconds == ZONE_CONFIRM_SECONDS) {
+      // Les secondes candidates etaient provisoirement dans l'ancienne zone.
+      current->duration_seconds -= ZONE_CONFIRM_SECONDS;
+      s_zone_totals_seconds[confirmed_zone] -= ZONE_CONFIRM_SECONDS;
+      s_zone_totals_seconds[measured_zone] += ZONE_CONFIRM_SECONDS;
+      journal_zone_sync_duration();
+      journal_zone_begin_pass(measured_zone, s_zone_candidate_start_seconds,
+                              ZONE_CONFIRM_SECONDS);
+      journal_zone_candidate_reset();
+    }
+  }
+
+  journal_zone_sync_duration();
+  journal_zone_sync_totals();
 }
 
 static void journal_session_begin(void) {
@@ -1437,8 +1668,6 @@ static void journal_session_begin(void) {
   memset(s_journal_zone_duration, 0, sizeof(s_journal_zone_duration));
   journal_zone_pass_reset();
   s_journal_redline_current = 0;
-  s_journal_zone_event = -1;
-  s_journal_zone_event_second = 0;
   s_journal_zone_events = 0;
   s_journal_borne_done = 0;
   s_journal_borne_events = 0;
@@ -1591,12 +1820,9 @@ static void check_alerts(void) {
 }
 
 static void journal_track_tick(void) {
-  // Zones : totaux, maximum redline et passages d'au moins 120 s.
-  // Un evenement par passage ; sa duree reste en memoire.
+  // Redline : conserve la sequence mesuree, sans fusion des excursions.
   if (s_heart_rate_available && s_heart_rate_zone >= 0 &&
       s_heart_rate_zone < JOURNAL_ZONE_COUNT) {
-    s_journal.zone_seconds[s_heart_rate_zone]++;
-
     if (s_heart_rate_zone >= 3) {
       if (s_journal_redline_current < UINT16_MAX) {
         s_journal_redline_current++;
@@ -1607,41 +1833,11 @@ static void journal_track_tick(void) {
     } else {
       s_journal_redline_current = 0;
     }
-
-    if (s_heart_rate_zone != s_journal_zone_event) {
-      journal_zone_pass_reset();
-      s_journal_zone_event = s_heart_rate_zone;
-      // Le tick courant represente la seconde qui vient de s'ecouler.
-      s_journal_zone_event_second =
-          s_elapsed_seconds > 0 ? s_elapsed_seconds - 1 : 0;
-    }
-
-    if (s_journal_zone_pass_seconds < UINT16_MAX) {
-      s_journal_zone_pass_seconds++;
-    }
-
-    if (s_journal_zone_pass_index < 0 &&
-        s_journal_zone_pass_seconds >= 120 &&
-        s_journal.event_count < JOURNAL_MAX_EVENTS &&
-        s_journal_zone_events < JOURNAL_MAX_ZONE_EVENTS) {
-      int index = s_journal.event_count;
-      if (journal_add_event(
-              &s_journal, JE_ZONE,
-              (uint16_t) s_journal_zone_event_second,
-              (uint8_t) s_heart_rate_zone)) {
-        s_journal_zone_pass_index = index;
-        s_journal_zone_events++;
-      }
-    }
-
-    if (s_journal_zone_pass_index >= 0) {
-      s_journal_zone_duration[s_journal_zone_pass_index] =
-          s_journal_zone_pass_seconds;
-    }
   } else {
-    journal_zone_pass_reset();
     s_journal_redline_current = 0;
   }
+
+  journal_zone_track_tick();
 
   // Bornes : marche 1 km ou 1 mile, course 2 km ou 2 miles.
   if (s_selected_activity != ACTIVITY_TRAINING) {
@@ -1681,6 +1877,12 @@ static void workout_tick_handler(struct tm *tick_time,
   if (!s_is_paused) {
     s_elapsed_seconds++;
     refresh_heart_rate_if_needed();
+    // Ne pas faire dependre le suivi de zone du dessin ou des alertes.
+    if (s_heart_rate_available) {
+      get_heart_rate_zone(s_current_bpm);
+    } else {
+      s_heart_rate_zone = -1;
+    }
     refresh_steps_if_needed();
     workout_graph_sample();
     check_alerts();
@@ -2501,7 +2703,7 @@ static int timeline_event_indices(const JournalSession *session,
       continue;
     }
 
-    // Tri stable : le passage de zone est confirme apres 60 s,
+    // Tri stable : le changement de zone est confirme apres 120 s,
     // mais son horodatage designe son debut.
     int position = count;
     while (position > 0 &&
@@ -3346,8 +3548,8 @@ static void detail_layer_update_proc(Layer *layer, GContext *ctx) {
   y += step;
 
   if (!is_training) {
-    uint32_t hundredths =
-        (d->distance_m * 100) / 1000;
+    uint32_t hundredths = (uint32_t)
+        get_distance_hundredths((int) d->distance_m);
 
     snprintf(
         text, sizeof(text), "%lu.%02lu",
@@ -3526,6 +3728,7 @@ static void workout_resume_session(void) {
 
   // Nouvelle fenetre d'allure recente, sans effacer les courbes.
   s_graph_distance_count = 0;
+  s_seconds_since_last_bpm_read = HEART_RATE_REFRESH_INTERVAL_SECONDS;
   s_is_paused = false;
 }
 
@@ -3535,9 +3738,9 @@ static void workout_up_click_handler(ClickRecognizerRef recognizer,
     refresh_steps_now();
     s_is_paused = true;
 
-    // Une pause coupe la sequence, sans effacer le maximum.
+    // Pause : coupe le redline, mais conserve le passage de zone confirme.
     s_journal_redline_current = 0;
-    journal_zone_pass_reset();
+    journal_zone_candidate_reset();
   } else {
     workout_resume_session();
   }
@@ -3562,10 +3765,11 @@ static bool is_metric_available(WorkoutMetric metric) {
     return true;
   }
 
-  // Entrainement libre : seulement la duree et la frequence cardiaque.
+  // Entrainement libre : duree, FC et historique des zones.
   return metric == METRIC_DURATION ||
          metric == METRIC_HEART_RATE ||
-         metric == METRIC_HEART_RATE_GRAPH;
+         metric == METRIC_HEART_RATE_GRAPH ||
+         metric == METRIC_ZONE_HISTORY;
 }
 
 static WorkoutMetric get_next_metric(WorkoutMetric current) {
@@ -3816,8 +4020,21 @@ static void stop_confirm_down_click_handler(ClickRecognizerRef recognizer,
   layer_mark_dirty(s_stop_confirm_layer);
 }
 
+static bool session_duration_supported(void) {
+  return s_elapsed_seconds >= 0 &&
+      (uint32_t) s_elapsed_seconds <= MAXIMUM_SESSION_SECONDS &&
+      s_session_total_at_stop >= (uint32_t) s_elapsed_seconds &&
+      s_session_total_at_stop <= MAXIMUM_SESSION_SECONDS;
+}
+
 // Prepare la seance et les succes en RAM, sans ecriture persistante.
 static void journal_session_prepare(void) {
+  s_session_pending_save = false;
+  if (!session_duration_supported()) {
+    return;
+  }
+  // Toute excursion non confirmee reste dans la derniere zone confirmee.
+  journal_zone_candidate_reset();
   JournalStats stats;
   JournalDays days;
   int avg_bpm = 0;
@@ -3886,7 +4103,8 @@ static void stop_confirm_select_click_handler(ClickRecognizerRef recognizer,
   window_stack_pop(true);
   window_stack_pop(true);
 
-  if (s_elapsed_seconds < MINIMUM_SESSION_SECONDS) {
+  if (s_elapsed_seconds < MINIMUM_SESSION_SECONDS ||
+      !session_duration_supported()) {
     window_stack_push(s_summary_window, true);
   } else {
     window_stack_push(s_timeline_window, true);
@@ -4067,8 +4285,9 @@ static GColor get_effort_color(void) {
 
 static void summary_layer_update_proc(Layer *layer, GContext *ctx) {
   GRect bounds = layer_get_bounds(layer);
+  bool too_long = !session_duration_supported();
 
-  GColor background = (s_elapsed_seconds < MINIMUM_SESSION_SECONDS)
+  GColor background = (s_elapsed_seconds < MINIMUM_SESSION_SECONDS || too_long)
       ? ACCENT_YELLOW
       : get_effort_color();
   s_summary_label_color = get_label_color_for_background(background);
@@ -4076,9 +4295,11 @@ static void summary_layer_update_proc(Layer *layer, GContext *ctx) {
   graphics_context_set_fill_color(ctx, background);
   graphics_fill_rect(ctx, bounds, 0, GCornerNone);
 
-  if (s_elapsed_seconds < MINIMUM_SESSION_SECONDS) {
-    int minutes = s_elapsed_seconds / 60;
-    int seconds = s_elapsed_seconds % 60;
+  if (s_elapsed_seconds < MINIMUM_SESSION_SECONDS || too_long) {
+    uint32_t displayed_seconds = too_long
+        ? s_session_total_at_stop : (uint32_t) s_elapsed_seconds;
+    int minutes = (int) (displayed_seconds / 60);
+    int seconds = (int) (displayed_seconds % 60);
     char duration_text[16];
 
     snprintf(
@@ -4091,7 +4312,7 @@ static void summary_layer_update_proc(Layer *layer, GContext *ctx) {
     graphics_context_set_text_color(ctx, GColorBlack);
     graphics_draw_text(
         ctx,
-        tr(STR_TOO_SHORT),
+        tr(too_long ? STR_TOO_LONG : STR_TOO_SHORT),
         fonts_get_system_font(FONT_KEY_GOTHIC_28_BOLD),
         GRect(6, 24, bounds.size.w - 12, 40),
         GTextOverflowModeWordWrap,
@@ -4101,7 +4322,7 @@ static void summary_layer_update_proc(Layer *layer, GContext *ctx) {
     graphics_draw_text(
         ctx,
         duration_text,
-        s_roboto_condensed_extrabold_font,
+        too_long ? s_summary_font : s_roboto_condensed_extrabold_font,
         GRect(0, 74, bounds.size.w, 80),
         GTextOverflowModeTrailingEllipsis,
         GTextAlignmentCenter,
@@ -4110,9 +4331,10 @@ static void summary_layer_update_proc(Layer *layer, GContext *ctx) {
     graphics_context_set_text_color(ctx, SECONDARY_TEXT_COLOR);
     graphics_draw_text(
         ctx,
-        tr(STR_MIN_REQUIRED),
-        fonts_get_system_font(FONT_KEY_GOTHIC_24_BOLD),
-        GRect(6, 160, bounds.size.w - 12, 60),
+        tr(too_long ? STR_MAX_DURATION : STR_MIN_REQUIRED),
+        fonts_get_system_font(
+            too_long ? FONT_KEY_GOTHIC_18_BOLD : FONT_KEY_GOTHIC_24_BOLD),
+        GRect(6, too_long ? 150 : 160, bounds.size.w - 12, too_long ? 72 : 60),
         GTextOverflowModeWordWrap,
         GTextAlignmentCenter,
         NULL);
@@ -4340,7 +4562,8 @@ static void summary_layer_update_proc(Layer *layer, GContext *ctx) {
 
 static void summary_up_click_handler(ClickRecognizerRef recognizer,
                                      void *context) {
-  if (s_elapsed_seconds < MINIMUM_SESSION_SECONDS) {
+  if (s_elapsed_seconds < MINIMUM_SESSION_SECONDS ||
+      !session_duration_supported()) {
     session_return_to_menu();
     return;
   }
@@ -4356,7 +4579,8 @@ static void summary_up_click_handler(ClickRecognizerRef recognizer,
 
 static void summary_down_click_handler(ClickRecognizerRef recognizer,
                                        void *context) {
-  if (s_elapsed_seconds < MINIMUM_SESSION_SECONDS) {
+  if (s_elapsed_seconds < MINIMUM_SESSION_SECONDS ||
+      !session_duration_supported()) {
     session_return_to_menu();
     return;
   }
@@ -4485,7 +4709,7 @@ static void save_up_click_handler(
     ClickRecognizerRef recognizer, void *context) {
   if (!s_session_pending_save ||
       s_elapsed_seconds < MINIMUM_SESSION_SECONDS ||
-      s_save_error) {
+      !session_duration_supported() || s_save_error) {
     return;
   }
 
@@ -4547,7 +4771,8 @@ static void summary_select_click_handler(ClickRecognizerRef recognizer,
 
 static void summary_back_click_handler(ClickRecognizerRef recognizer,
                                        void *context) {
-  if (s_elapsed_seconds < MINIMUM_SESSION_SECONDS) {
+  if (s_elapsed_seconds < MINIMUM_SESSION_SECONDS ||
+      !session_duration_supported()) {
     session_return_to_menu();
     return;
   }
@@ -4674,6 +4899,33 @@ static void alerts_save(void) {
   persist_write_data(ALERT_PERSIST_KEY, &s_alerts, sizeof(s_alerts));
 }
 
+static bool graph_settings_minutes_valid(int minutes) {
+  return minutes == 0 || minutes == 15 || minutes == 30 || minutes == 60;
+}
+
+static void graph_settings_load(void) {
+  s_hr_graph_minutes = 0;
+  if (persist_exists(GRAPH_SETTINGS_PERSIST_KEY)) {
+    int minutes = persist_read_int(GRAPH_SETTINGS_PERSIST_KEY);
+    if (graph_settings_minutes_valid(minutes)) {
+      s_hr_graph_minutes = minutes;
+    }
+  }
+}
+
+static void graph_settings_set_minutes(int minutes) {
+  if (!graph_settings_minutes_valid(minutes)) {
+    return;
+  }
+  if (s_hr_graph_minutes != minutes) {
+    s_hr_graph_minutes = minutes;
+    persist_write_int(GRAPH_SETTINGS_PERSIST_KEY, minutes);
+  }
+  if (s_workout_layer != NULL) {
+    layer_mark_dirty(s_workout_layer);
+  }
+}
+
 static void goals_load(void);
 
 static void profile_load(void) {
@@ -4686,6 +4938,7 @@ static void profile_load(void) {
   clock_load();
   alerts_load();
   goals_load();
+  graph_settings_load();
 }
 
 static void goals_load(void) {
@@ -4844,6 +5097,11 @@ static void profile_inbox_received_handler(DictionaryIterator *iter,
   tuple = dict_find(iter, MESSAGE_KEY_SoundInterval);
   if (tuple) {
     s_alerts.sound_interval = (tuple_to_int(tuple) == 1) ? 1 : 0;
+  }
+
+  tuple = dict_find(iter, MESSAGE_KEY_HrGraphMinutes);
+  if (tuple) {
+    graph_settings_set_minutes(tuple_to_int(tuple));
   }
 
   tuple = dict_find(iter, MESSAGE_KEY_VibrationLevel);
