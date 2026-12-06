@@ -3896,6 +3896,11 @@ static void workout_window_unload(Window *window) {
 
   health_service_set_heart_rate_sample_period(0);
 
+  // Give the backlight back to automatic control: otherwise the
+  // "stay awake" mode would keep it on after the workout ends.
+  s_stay_awake = false;
+  light_enable(false);
+
   layer_destroy(s_workout_layer);
   s_workout_layer = NULL;
 }
