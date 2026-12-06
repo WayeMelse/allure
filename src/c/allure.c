@@ -3739,6 +3739,14 @@ static void countdown_window_load(Window *window) {
 }
 
 static void countdown_window_unload(Window *window) {
+  // If the user pressed Back during the countdown, the timer is still
+  // pending: cancel it so it never touches the destroyed text layers
+  // or pushes the workout window after the user cancelled.
+  if (s_countdown_timer != NULL) {
+    app_timer_cancel(s_countdown_timer);
+    s_countdown_timer = NULL;
+  }
+
   text_layer_destroy(s_countdown_number_layer);
   s_countdown_number_layer = NULL;
 
