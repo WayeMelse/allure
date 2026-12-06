@@ -1705,69 +1705,95 @@ static const SpeakerNote s_alert_km_notes[] = {
   { .midi_note = 84, .waveform = SpeakerWaveformSine, .duration_ms = 250 }
 };
 
-static void alert_play_sound(bool is_km) {
+static void alert_play_sound(bool is_km, bool zone_up) {
   if (is_km) {
     speaker_play_notes(s_alert_km_notes, 2, ALERT_TONE_VOLUME);
-  } else {
-    speaker_play_tone(1000, 250, ALERT_TONE_VOLUME, SpeakerWaveformSine);
+    return;
   }
+
+  static const SpeakerNote zone_up_notes[] = {
+      {.midi_note = 72, .waveform = SpeakerWaveformSine, .duration_ms = 120},
+      {.midi_note = 79, .waveform = SpeakerWaveformSine, .duration_ms = 220},
+  };
+  static const SpeakerNote zone_down_notes[] = {
+      {.midi_note = 72, .waveform = SpeakerWaveformSine, .duration_ms = 120},
+      {.midi_note = 67, .waveform = SpeakerWaveformSine, .duration_ms = 220},
+  };
+
+  speaker_play_notes(
+      zone_up ? zone_up_notes : zone_down_notes, 2, ALERT_TONE_VOLUME);
 }
 
 // Motifs : alternance vibration / pause, en millisecondes.
 // Premier indice : zone, distance, intervalle.
 // Deuxieme indice : discret, normal, renforce.
-static void alert_vibrate(int kind) {
-  static uint32_t patterns[3][3][5] = {
-    {
+static void alert_vibrate(int kind, bool zone_up) {
+  static const uint32_t zone_up_patterns[3][5] = {
       {180, 0, 0, 0, 0},
       {320, 0, 0, 0, 0},
-      {450, 150, 450, 0, 0}
-    },
-    {
+      {600, 0, 0, 0, 0},
+  };
+  static const uint8_t zone_up_lengths[3] = {1, 1, 1};
+
+  static const uint32_t zone_down_patterns[3][5] = {
+      {120, 100, 120, 0, 0},
+      {200, 120, 200, 0, 0},
+      {300, 150, 300, 0, 0},
+  };
+  static const uint8_t zone_down_lengths[3] = {3, 3, 3};
+
+  static const uint32_t other_patterns[3][5] = {
       {150, 120, 150, 0, 0},
       {300, 150, 300, 0, 0},
-      {450, 150, 450, 150, 450}
-    },
-    {
-      {400, 0, 0, 0, 0},
-      {650, 0, 0, 0, 0},
-      {700, 200, 350, 0, 0}
-    }
+      {450, 150, 450, 150, 450},
   };
-  static const uint8_t lengths[3][3] = {
-    {1, 1, 3},
-    {3, 3, 5},
-    {1, 1, 3}
-  };
+  static const uint8_t other_lengths[3] = {3, 3, 5};
 
   if (kind < 0 || kind > 2) {
     return;
   }
+
   int level = s_alerts.vibration_level;
   if (level < 0 || level > 2) {
     level = 1;
   }
 
+  const uint32_t *durations;
+  uint8_t num_segments;
+
+  if (kind == 0) {
+    if (zone_up) {
+      durations = zone_up_patterns[level];
+      num_segments = zone_up_lengths[level];
+    } else {
+      durations = zone_down_patterns[level];
+      num_segments = zone_down_lengths[level];
+    }
+  } else {
+    durations = other_patterns[level];
+    num_segments = other_lengths[level];
+  }
+
   VibePattern pattern = {
-    .durations = patterns[kind][level],
-    .num_segments = lengths[kind][level]
+      .durations = durations,
+      .num_segments = num_segments,
   };
   vibes_enqueue_custom_pattern(pattern);
 }
 
-static void alert_fire(bool vibrate, bool sound, bool is_km) {
+static void alert_fire(
+    bool vibrate, bool sound, bool is_km, bool zone_up) {
   if (vibrate) {
-    alert_vibrate(is_km ? 1 : 0);
+    alert_vibrate(is_km ? 1 : 0, zone_up);
   }
-
   if (sound) {
-    alert_play_sound(is_km);
+    alert_play_sound(is_km, zone_up);
   }
 }
 
 static void alert_fire_interval(bool vibrate, bool sound) {
   if (vibrate) {
-    alert_vibrate(2);
+    alert_vibrate(2, false);
   }
 
   if (sound) {
@@ -1794,7 +1820,7 @@ static void check_alerts(void) {
 
     if (unit_count > s_alert_km_done) {
       s_alert_km_done = unit_count;
-      alert_fire(s_alerts.vibrate_km, s_alerts.sound_km, true);
+      alert_fire(s_alerts.vibrate_km, s_alerts.sound_km, true, false);
     }
   }
 
@@ -1813,9 +1839,11 @@ static void check_alerts(void) {
   if (zone != s_alert_zone &&
       s_elapsed_seconds - s_alert_zone_second >=
           ALERT_ZONE_MIN_GAP_SECONDS) {
+    bool zone_up = zone > s_alert_zone;
     s_alert_zone = zone;
     s_alert_zone_second = s_elapsed_seconds;
-    alert_fire(s_alerts.vibrate_zone, s_alerts.sound_zone, false);
+    alert_fire(
+        s_alerts.vibrate_zone, s_alerts.sound_zone, false, zone_up);
   }
 }
 
