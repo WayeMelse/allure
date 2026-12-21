@@ -6,6 +6,7 @@
 #include "achievements.h"
 #include "journal.h"
 #include "journal_persist.h"
+#include "rescue.h"
 #include "zones.h"
 
 static int get_effort_score(void);
@@ -13,6 +14,8 @@ static void timeline_format_clock(time_t timestamp,
                                   char *buffer, size_t size);
 static void detail_cancel_scroll_animation(void);
 static void session_return_to_menu(void);
+static void rescue_clear(void);
+static void rescue_apply(void);
 
 
 typedef enum {
@@ -240,6 +243,15 @@ static Layer *s_save_layer;
 static bool s_save_full = false;
 static bool s_save_error = false;
 static bool s_session_pending_save = false;
+// Seance en cours ou terminee mais pas encore enregistree ni refusee : a
+// mettre a l'abri si l'application se ferme (appui long sur Retour).
+static bool s_session_active = false;
+// Seance relue au demarrage, appliquee au chargement de l'ecran de seance.
+static bool s_rescue_pending = false;
+static RescueState s_rescue;
+// Heure de la fermeture tant que la seance retrouvee n'est pas reprise,
+// sinon 0 : la pause est figee et la seance s'est arretee a cette heure-la.
+static time_t s_rescue_left_time = 0;
 
 static Layer *s_menu_layer;
 static Layer *s_workout_layer;
@@ -1665,6 +1677,8 @@ static void journal_session_begin(void) {
 
   memset(&s_journal, 0, sizeof(s_journal));
   s_session_pending_save = false;
+  rescue_clear();
+  s_session_active = true;
   memset(s_journal_zone_duration, 0, sizeof(s_journal_zone_duration));
   journal_zone_pass_reset();
   s_journal_redline_current = 0;
@@ -1915,7 +1929,7 @@ static void workout_tick_handler(struct tm *tick_time,
     workout_graph_sample();
     check_alerts();
     journal_track_tick();
-  } else {
+  } else if (s_rescue_left_time == 0) {
     s_paused_seconds++;
   }
 
@@ -3759,6 +3773,22 @@ static void workout_resume_session(void) {
     return;
   }
 
+  if (s_rescue_left_time != 0) {
+    // Seance retrouvee : l'absence compte comme une pause.
+    uint32_t paused = (uint32_t) s_paused_seconds;
+    if (!rescue_add_absence((uint32_t) s_elapsed_seconds, &paused,
+                            (uint32_t) s_rescue_left_time,
+                            (uint32_t) time(NULL),
+                            MAXIMUM_SESSION_SECONDS)) {
+      // Trop longue absence : reprendre rendrait la seance impossible a
+      // enregistrer. Elle reste en pause, il faut la terminer.
+      vibes_double_pulse();
+      return;
+    }
+    s_paused_seconds = (int) paused;
+    s_rescue_left_time = 0;
+  }
+
   HealthValue total_today = health_service_sum_today(HealthMetricStepCount);
   step_counter_rebase(&s_step_counter, (int) total_today);
 
@@ -3789,7 +3819,8 @@ static void workout_select_click_handler(ClickRecognizerRef recognizer,
   if (s_is_paused) {
     // Heure provisoire de fin, confirmee par le choix du ressenti.
     // Chaque nouvel appui sur Stop remplace la precedente.
-    s_session_end_time = time(NULL);
+    s_session_end_time =
+        s_rescue_left_time != 0 ? s_rescue_left_time : time(NULL);
     s_session_total_at_stop =
         (uint32_t) s_elapsed_seconds + (uint32_t) s_paused_seconds;
     window_stack_push(s_stop_confirm_window, true);
@@ -3879,6 +3910,10 @@ static void workout_window_load(Window *window) {
   s_effort_rating = 0;
   s_bpm_max = 0;
   s_paused_seconds = 0;
+
+  if (s_rescue_pending) {
+    rescue_apply();
+  }
 
   health_service_set_heart_rate_sample_period(1);
 
@@ -4146,6 +4181,8 @@ static void stop_confirm_select_click_handler(ClickRecognizerRef recognizer,
 
   if (s_elapsed_seconds < MINIMUM_SESSION_SECONDS ||
       !session_duration_supported()) {
+    // Seance terminee qui ne peut pas etre enregistree : rien a proteger.
+    rescue_clear();
     window_stack_push(s_summary_window, true);
   } else {
     window_stack_push(s_timeline_window, true);
@@ -4645,6 +4682,7 @@ static void summary_down_click_handler(ClickRecognizerRef recognizer,
 static void session_return_to_menu(void) {
   s_session_pending_save = false;
   s_summary_from_timeline = false;
+  rescue_clear();
 
   while (window_stack_get_top_window() != NULL &&
          window_stack_get_top_window() != s_menu_window) {
@@ -4753,6 +4791,10 @@ static void save_up_click_handler(
       !session_duration_supported() || s_save_error) {
     return;
   }
+
+  // Avant l'ecriture : une seance enregistree, meme en partie, ne doit pas
+  // pouvoir revenir et etre comptee deux fois.
+  rescue_clear();
 
   if (journal_save_all(&s_journal, s_session_start_day)) {
     session_return_to_menu();
@@ -5190,6 +5232,171 @@ static void profile_inbox_received_handler(DictionaryIterator *iter,
 
 }
 
+// La seance n'est plus a proteger : efface la copie de secours.
+static void rescue_clear(void) {
+  s_session_active = false;
+  s_rescue_left_time = 0;
+  persist_delete(RESCUE_STATE_KEY);
+  persist_delete(RESCUE_JOURNAL_KEY);
+}
+
+// Appelee a la fermeture : les fenetres sont deja detruites, mais l'etat de
+// la seance est intact et la montre laisse le temps d'ecrire.
+static void rescue_save(void) {
+  if (!s_session_active) {
+    return;
+  }
+
+  if (!s_is_paused) {
+    refresh_steps_now();
+  }
+
+  uint32_t paused = (uint32_t) s_paused_seconds;
+  time_t left_time = time(NULL);
+  if (s_rescue_left_time != 0) {
+    // Retrouvee puis refermee sans etre reprise.
+    left_time = s_rescue_left_time;
+  } else if (s_session_pending_save) {
+    // Deja terminee (frise, resume ou enregistrement) : heure de l'arret.
+    left_time = s_session_end_time;
+    paused = s_session_total_at_stop - (uint32_t) s_elapsed_seconds;
+  }
+
+  RescueState *r = &s_rescue;
+  memset(r, 0, sizeof(*r));
+  r->journal = s_journal;
+  r->elapsed_seconds = (uint32_t) s_elapsed_seconds;
+  r->paused_seconds = paused;
+  r->left_time = (uint32_t) left_time;
+  r->steps = (uint32_t) s_current_steps;
+  r->bpm_sum = (uint32_t) s_bpm_sum;
+  r->bpm_samples = (uint32_t) s_bpm_sample_count;
+  r->zone_points = (uint32_t) s_zone_points_sum;
+  r->bpm_max = (uint8_t) s_bpm_max;
+  r->start_bpm = (uint8_t) s_session_start_bpm;
+  r->start_hour = (uint8_t) s_session_start_hour;
+  r->start_day = (uint32_t) s_session_start_day;
+  r->units_imperial = s_session_units_imperial ? 1 : 0;
+  for (int i = 0; i < 4; i++) {
+    r->zone_limits[i] = (uint8_t) s_session_zone_limits[i];
+  }
+  r->zone_events = (uint8_t) s_journal_zone_events;
+  r->borne_events = (uint8_t) s_journal_borne_events;
+  r->flame_events = (uint8_t) s_journal_flame_events;
+  r->borne_done = (uint16_t) s_journal_borne_done;
+  r->flame_done = (uint16_t) s_journal_flame_done;
+  r->alert_km_done = (uint16_t) s_alert_km_done;
+  r->alert_interval_done = (uint16_t) s_alert_interval_done;
+  memcpy(r->zone_totals, s_zone_totals_seconds, sizeof(r->zone_totals));
+  r->pass_count = (uint8_t) s_zone_pass_count;
+  for (int i = 0; i < s_zone_pass_count; i++) {
+    r->passes[i] = (RescueZonePass) {
+      .start_seconds = s_zone_passes[i].start_seconds,
+      .duration_seconds = s_zone_passes[i].duration_seconds,
+      .zone = s_zone_passes[i].zone
+    };
+  }
+  r->pass_index = (int8_t) s_journal_zone_pass_index;
+  memcpy(r->zone_duration, s_journal_zone_duration,
+         sizeof(r->zone_duration));
+
+  uint8_t journal_block[JOURNAL_RECORD_SIZE];
+  uint8_t state_block[RESCUE_STATE_SIZE];
+  rescue_encode(r, journal_block, state_block);
+  if (persist_write_data(RESCUE_JOURNAL_KEY, journal_block,
+                         sizeof(journal_block)) != sizeof(journal_block) ||
+      persist_write_data(RESCUE_STATE_KEY, state_block,
+                         sizeof(state_block)) != sizeof(state_block)) {
+    APP_LOG(APP_LOG_LEVEL_ERROR, "Session rescue write failed");
+  }
+}
+
+// Relit une seance interrompue au demarrage. La copie reste en memoire
+// jusqu'a la fin de la seance.
+static bool rescue_load(void) {
+  uint8_t journal_block[JOURNAL_RECORD_SIZE];
+  uint8_t state_block[RESCUE_STATE_SIZE];
+
+  if (!persist_exists(RESCUE_JOURNAL_KEY) ||
+      !persist_exists(RESCUE_STATE_KEY)) {
+    return false;
+  }
+
+  int journal_length = persist_read_data(
+      RESCUE_JOURNAL_KEY, journal_block, sizeof(journal_block));
+  int state_length = persist_read_data(
+      RESCUE_STATE_KEY, state_block, sizeof(state_block));
+
+  if (!rescue_decode(journal_block, journal_length,
+                     state_block, state_length, &s_rescue) ||
+      s_rescue.journal.activity >= ACTIVITY_COUNT) {
+    rescue_clear();
+    return false;
+  }
+
+  return true;
+}
+
+// Remet la seance retrouvee en place, en pause, apres les remises a zero du
+// chargement de l'ecran de seance. Le graphique repart de zero.
+static void rescue_apply(void) {
+  const RescueState *r = &s_rescue;
+
+  s_rescue_pending = false;
+  s_session_active = true;
+  s_session_pending_save = false;
+  s_is_paused = true;
+  s_rescue_left_time = (time_t) r->left_time;
+
+  s_journal = r->journal;
+  s_selected_activity = (Activity) r->journal.activity;
+  s_menu_selection = r->journal.activity;
+  s_current_metric = METRIC_DURATION;
+  s_session_start_time = (time_t) r->journal.start_time;
+  s_session_end_time = 0;
+  s_session_total_at_stop = 0;
+  s_session_start_hour = r->start_hour;
+  s_session_start_day = (int) r->start_day;
+  s_session_units_imperial = r->units_imperial != 0;
+  for (int i = 0; i < 4; i++) {
+    s_session_zone_limits[i] = r->zone_limits[i];
+  }
+
+  s_elapsed_seconds = (int) r->elapsed_seconds;
+  s_paused_seconds = (int) r->paused_seconds;
+  s_current_steps = (int) r->steps;
+  s_step_counter.banked = (int) r->steps;
+
+  s_bpm_sum = (long) r->bpm_sum;
+  s_bpm_sample_count = (int) r->bpm_samples;
+  s_zone_points_sum = (long) r->zone_points;
+  s_bpm_max = r->bpm_max;
+  s_session_start_bpm = r->start_bpm;
+
+  journal_zone_pass_reset();
+  memcpy(s_zone_totals_seconds, r->zone_totals,
+         sizeof(s_zone_totals_seconds));
+  s_zone_pass_count = r->pass_count;
+  for (int i = 0; i < r->pass_count; i++) {
+    s_zone_passes[i] = (ZonePass) {
+      .start_seconds = r->passes[i].start_seconds,
+      .duration_seconds = r->passes[i].duration_seconds,
+      .zone = r->passes[i].zone
+    };
+  }
+  s_journal_zone_pass_index = r->pass_index;
+  memcpy(s_journal_zone_duration, r->zone_duration,
+         sizeof(s_journal_zone_duration));
+  s_journal_redline_current = 0;
+  s_journal_zone_events = r->zone_events;
+  s_journal_borne_events = r->borne_events;
+  s_journal_flame_events = r->flame_events;
+  s_journal_borne_done = r->borne_done;
+  s_journal_flame_done = r->flame_done;
+  s_alert_km_done = r->alert_km_done;
+  s_alert_interval_done = r->alert_interval_done;
+}
+
 static void init(void) {
   profile_load();
   app_message_register_inbox_received(profile_inbox_received_handler);
@@ -5306,9 +5513,17 @@ static void init(void) {
       });
 
   window_stack_push(s_menu_window, true);
+
+  // Seance interrompue par une fermeture : la rouvrir directement, en pause.
+  if (rescue_load()) {
+    s_rescue_pending = true;
+    window_stack_push(s_workout_window, false);
+  }
 }
 
 static void deinit(void) {
+  rescue_save();
+
   if (s_countdown_timer != NULL) {
     app_timer_cancel(s_countdown_timer);
     s_countdown_timer = NULL;
