@@ -166,6 +166,16 @@ var GRAPH_TEXTS = {
 };
 var tgraph = GRAPH_TEXTS[language] || GRAPH_TEXTS.en;
 
+var AUTO_PAUSE_TEXTS = {
+  en: { title: 'Automatic suspension', on: 'Suspend the session automatically', hint: 'When your wrist barely moves and your heart rate drops, the session is suspended: measurements stop and the time counts as a pause. It resumes on its own when you move again or your heart rate rises. Turn it off for strength training, where you rest between sets. Requires the heart-rate sensor.' },
+  fr: { title: 'Suspension automatique', on: 'Suspendre la s\u00e9ance automatiquement', hint: 'Quand votre poignet bouge \u00e0 peine et que votre rythme cardiaque baisse, la s\u00e9ance est suspendue : les mesures s\u2019arr\u00eatent et ce temps compte comme une pause. Elle reprend toute seule quand vous bougez de nouveau ou que votre c\u0153ur remonte. \u00c0 d\u00e9sactiver pour la musculation, o\u00f9 vous r\u00e9cup\u00e9rez entre les s\u00e9ries. N\u00e9cessite le capteur cardiaque.' },
+  de: { title: 'Automatisches Anhalten', on: 'Einheit automatisch anhalten', hint: 'Wenn sich Ihr Handgelenk kaum bewegt und Ihr Puls sinkt, wird die Einheit angehalten: Die Messungen stoppen und die Zeit z\u00e4hlt als Pause. Sie l\u00e4uft von selbst weiter, sobald Sie sich wieder bewegen oder Ihr Puls steigt. Beim Krafttraining mit Pausen zwischen den S\u00e4tzen ausschalten. Ben\u00f6tigt den Herzfrequenzsensor.' },
+  es: { title: 'Suspensi\u00f3n autom\u00e1tica', on: 'Suspender la sesi\u00f3n autom\u00e1ticamente', hint: 'Cuando su mu\u00f1eca apenas se mueve y su frecuencia card\u00edaca baja, la sesi\u00f3n se suspende: las mediciones se detienen y ese tiempo cuenta como pausa. Se reanuda sola cuando vuelve a moverse o su frecuencia card\u00edaca sube. Desact\u00edvela para el entrenamiento de fuerza, con descansos entre series. Requiere el sensor card\u00edaco.' },
+  it: { title: 'Sospensione automatica', on: 'Sospendi la sessione automaticamente', hint: 'Quando il polso si muove appena e la frequenza cardiaca scende, la sessione viene sospesa: le misure si fermano e quel tempo conta come pausa. Riprende da sola quando ti muovi di nuovo o la frequenza cardiaca risale. Disattivala per l\u2019allenamento di forza, con recuperi tra le serie. Richiede il sensore cardiaco.' },
+  pt: { title: 'Suspens\u00e3o autom\u00e1tica', on: 'Suspender a sess\u00e3o automaticamente', hint: 'Quando o pulso quase n\u00e3o se mexe e a frequ\u00eancia card\u00edaca desce, a sess\u00e3o \u00e9 suspensa: as medi\u00e7\u00f5es param e esse tempo conta como pausa. Retoma sozinha quando volta a mexer-se ou a frequ\u00eancia card\u00edaca sobe. Desative-a no treino de for\u00e7a, com descansos entre s\u00e9ries. Requer o sensor card\u00edaco.' }
+};
+var tap = AUTO_PAUSE_TEXTS[language] || AUTO_PAUSE_TEXTS.en;
+
 module.exports = [
   { "type": "heading", "defaultValue": "Allure" },
   { "type": "text", "defaultValue": t.intro },
@@ -215,6 +225,15 @@ module.exports = [
         ]
       },
       { "type": "text", "defaultValue": tgraph.hint }
+    ]
+  },
+  {
+    "type": "section",
+    "items": [
+      { "type": "heading", "defaultValue": tap.title },
+      { "type": "toggle", "messageKey": "AutoPause", "label": tap.on,
+        "defaultValue": false },
+      { "type": "text", "defaultValue": tap.hint }
     ]
   },
   {

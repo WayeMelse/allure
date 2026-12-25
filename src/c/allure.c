@@ -7,6 +7,7 @@
 #include "journal.h"
 #include "journal_persist.h"
 #include "rescue.h"
+#include "autopause.h"
 #include "zones.h"
 
 static int get_effort_score(void);
@@ -16,6 +17,7 @@ static void detail_cancel_scroll_animation(void);
 static void session_return_to_menu(void);
 static void rescue_clear(void);
 static void rescue_apply(void);
+static void auto_pause_load(void);
 
 
 typedef enum {
@@ -268,6 +270,19 @@ static int s_countdown_value = 3;
 static int s_elapsed_seconds = 0;
 
 static bool s_is_paused = false;
+
+// Suspension automatique, activee sur le telephone (cle 24). Pendant une
+// suspension, les mesures sont figees comme en pause, mais la seance repart
+// toute seule.
+#define AUTO_PAUSE_PERSIST_KEY 24
+#define AUTO_PAUSE_ACCEL_HZ ACCEL_SAMPLING_25HZ
+#define AUTO_PAUSE_ACCEL_BATCH 25
+static bool s_auto_pause_enabled = false;
+static bool s_auto_suspended = false;
+static bool s_accel_subscribed = false;
+static AutoPause s_auto_pause;
+// Agitation de la derniere seconde, AUTOPAUSE_MOTION_UNKNOWN si aucune.
+static int s_motion_mg = AUTOPAUSE_MOTION_UNKNOWN;
 static int s_paused_seconds = 0;
 static bool s_stay_awake = false;
 
@@ -581,7 +596,8 @@ static void refresh_heart_rate_if_needed(void) {
     s_session_start_bpm = display_bpm;
   }
 
-  if (filtered_bpm > 0) {
+  // Suspendue : la FC reste mesuree pour la reprise, sans compter.
+  if (filtered_bpm > 0 && !s_auto_suspended) {
     s_bpm_sum += filtered_bpm;
     s_bpm_sample_count++;
     s_zone_points_sum += get_raw_heart_rate_zone(
@@ -1204,7 +1220,17 @@ static void workout_graph_draw(
   graphics_context_set_stroke_width(ctx, 1);
 }
 
+static void get_metric_text_measures(void);
+
 static void get_metric_text(void) {
+  get_metric_text_measures();
+  if (s_auto_suspended) {
+    snprintf(s_metric_label_text, sizeof(s_metric_label_text), "%s",
+             tr(STR_LABEL_SUSPENDED));
+  }
+}
+
+static void get_metric_text_measures(void) {
   int minutes = s_elapsed_seconds / 60;
   int seconds = s_elapsed_seconds % 60;
   int distance_meters = get_distance_meters();
@@ -1542,14 +1568,14 @@ static void workout_layer_update_proc(Layer *layer, GContext *ctx) {
   }
 
   // Bouton haut : pause ou reprise
-  if (s_is_paused) {
+  if (s_is_paused || s_auto_suspended) {
     draw_play_icon(ctx, content_width + 11, 28, GColorWhite);
   } else {
     draw_pause_icon(ctx, content_width + 11, 28, GColorWhite);
   }
 
   // Bouton du milieu : ampoule en séance, stop en pause
-  if (s_is_paused) {
+  if (s_is_paused || s_auto_suspended) {
     draw_stop_icon(ctx, content_width + 10, 107, GColorWhite);
   } else {
     draw_bulb_icon(ctx, content_width + 10, 105, GColorWhite, s_stay_awake);
@@ -1914,9 +1940,73 @@ static void journal_track_tick(void) {
   }
 }
 
+// Les mesures repartent apres une pause ou une suspension.
+static void measures_resume(void) {
+  HealthValue total_today = health_service_sum_today(HealthMetricStepCount);
+  step_counter_rebase(&s_step_counter, (int) total_today);
+
+  // Nouvelle fenetre d'allure recente, sans effacer les courbes.
+  s_graph_distance_count = 0;
+  s_seconds_since_last_bpm_read = HEART_RATE_REFRESH_INTERVAL_SECONDS;
+}
+
+// Mesures figees, comme a la pause manuelle.
+static void measures_freeze(void) {
+  refresh_steps_now();
+  // Coupe le redline, mais conserve le passage de zone confirme.
+  s_journal_redline_current = 0;
+  journal_zone_candidate_reset();
+}
+
+static void auto_suspend_end(void) {
+  s_auto_suspended = false;
+  autopause_reset(&s_auto_pause);
+}
+
+// Renvoie true si la seance est suspendue pour cette seconde.
+static bool auto_pause_tick(void) {
+  if (!s_auto_pause_enabled) {
+    if (s_auto_suspended) {
+      // Option coupee pendant une suspension : la seance repart.
+      auto_suspend_end();
+      measures_resume();
+    }
+    return false;
+  }
+
+  int motion = s_motion_mg;
+  s_motion_mg = AUTOPAUSE_MOTION_UNKNOWN;
+
+  if (s_auto_suspended) {
+    // La FC reste lue pendant la suspension, pour la reprise.
+    refresh_heart_rate_if_needed();
+  }
+  int bpm = s_heart_rate_available ? s_current_bpm : 0;
+
+  switch (autopause_tick(&s_auto_pause, motion, bpm)) {
+    case AUTOPAUSE_SUSPEND:
+      s_auto_suspended = true;
+      measures_freeze();
+      vibes_short_pulse();
+      break;
+    case AUTOPAUSE_RESUME:
+      s_auto_suspended = false;
+      measures_resume();
+      vibes_short_pulse();
+      break;
+    default:
+      break;
+  }
+
+  return s_auto_suspended;
+}
+
 static void workout_tick_handler(struct tm *tick_time,
                                  TimeUnits units_changed) {
-  if (!s_is_paused) {
+  if (!s_is_paused && auto_pause_tick()) {
+    // Suspendue : compte comme une pause dans la duree totale.
+    s_paused_seconds++;
+  } else if (!s_is_paused) {
     s_elapsed_seconds++;
     refresh_heart_rate_if_needed();
     // Ne pas faire dependre le suivi de zone du dessin ou des alertes.
@@ -3789,24 +3879,20 @@ static void workout_resume_session(void) {
     s_rescue_left_time = 0;
   }
 
-  HealthValue total_today = health_service_sum_today(HealthMetricStepCount);
-  step_counter_rebase(&s_step_counter, (int) total_today);
-
-  // Nouvelle fenetre d'allure recente, sans effacer les courbes.
-  s_graph_distance_count = 0;
-  s_seconds_since_last_bpm_read = HEART_RATE_REFRESH_INTERVAL_SECONDS;
+  measures_resume();
   s_is_paused = false;
+  autopause_reset(&s_auto_pause);
 }
 
 static void workout_up_click_handler(ClickRecognizerRef recognizer,
                                      void *context) {
-  if (!s_is_paused) {
-    refresh_steps_now();
+  if (s_auto_suspended) {
+    // Reprise immediate, sans attendre le mouvement.
+    auto_suspend_end();
+    measures_resume();
+  } else if (!s_is_paused) {
+    measures_freeze();
     s_is_paused = true;
-
-    // Pause : coupe le redline, mais conserve le passage de zone confirme.
-    s_journal_redline_current = 0;
-    journal_zone_candidate_reset();
   } else {
     workout_resume_session();
   }
@@ -3816,6 +3902,12 @@ static void workout_up_click_handler(ClickRecognizerRef recognizer,
 
 static void workout_select_click_handler(ClickRecognizerRef recognizer,
                                          void *context) {
+  if (s_auto_suspended) {
+    // Terminer depuis une suspension : elle devient une pause ordinaire.
+    auto_suspend_end();
+    s_is_paused = true;
+  }
+
   if (s_is_paused) {
     // Heure provisoire de fin, confirmee par le choix du ressenti.
     // Chaque nouvel appui sur Stop remplace la precedente.
@@ -3881,6 +3973,42 @@ static void workout_click_config_provider(void *context) {
       NULL);
 }
 
+static void auto_pause_accel_handler(AccelData *data, uint32_t count) {
+  int16_t x[AUTO_PAUSE_ACCEL_BATCH];
+  int16_t y[AUTO_PAUSE_ACCEL_BATCH];
+  int16_t z[AUTO_PAUSE_ACCEL_BATCH];
+  int n = 0;
+
+  for (uint32_t i = 0; i < count && n < AUTO_PAUSE_ACCEL_BATCH; i++) {
+    if (data[i].did_vibrate) {
+      // Le vibreur fausse la mesure : seconde ignoree.
+      s_motion_mg = AUTOPAUSE_MOTION_UNKNOWN;
+      return;
+    }
+    x[n] = data[i].x;
+    y[n] = data[i].y;
+    z[n] = data[i].z;
+    n++;
+  }
+  s_motion_mg = autopause_motion_mg(x, y, z, n);
+}
+
+// Accelerometre ecoute seulement pendant une seance, si l'option est active.
+static void auto_pause_update_accel(void) {
+  bool wanted = s_auto_pause_enabled && s_workout_layer != NULL;
+
+  if (wanted && !s_accel_subscribed) {
+    accel_data_service_subscribe(AUTO_PAUSE_ACCEL_BATCH,
+                                 auto_pause_accel_handler);
+    accel_service_set_sampling_rate(AUTO_PAUSE_ACCEL_HZ);
+    s_accel_subscribed = true;
+  } else if (!wanted && s_accel_subscribed) {
+    accel_data_service_unsubscribe();
+    s_accel_subscribed = false;
+  }
+  s_motion_mg = AUTOPAUSE_MOTION_UNKNOWN;
+}
+
 static void workout_window_load(Window *window) {
   Layer *window_layer = window_get_root_layer(window);
   GRect bounds = layer_get_bounds(window_layer);
@@ -3888,6 +4016,8 @@ static void workout_window_load(Window *window) {
   window_set_background_color(window, GColorWhite);
 
   s_is_paused = false;
+  s_auto_suspended = false;
+  autopause_reset(&s_auto_pause);
   s_stay_awake = false;
   light_enable(false);
   s_current_bpm = 0;
@@ -3924,6 +4054,7 @@ static void workout_window_load(Window *window) {
   tick_timer_service_subscribe(
       SECOND_UNIT,
       workout_tick_handler);
+  auto_pause_update_accel();
 }
 
 static void workout_window_unload(Window *window) {
@@ -3938,6 +4069,7 @@ static void workout_window_unload(Window *window) {
 
   layer_destroy(s_workout_layer);
   s_workout_layer = NULL;
+  auto_pause_update_accel();
 }
 
 static void draw_arrow_icon(GContext *ctx, int16_t x, int16_t y,
@@ -5020,8 +5152,14 @@ static void profile_load(void) {
   stride_load();
   clock_load();
   alerts_load();
+  auto_pause_load();
   goals_load();
   graph_settings_load();
+}
+
+static void auto_pause_load(void) {
+  s_auto_pause_enabled = persist_exists(AUTO_PAUSE_PERSIST_KEY) &&
+      persist_read_int(AUTO_PAUSE_PERSIST_KEY) != 0;
 }
 
 static void goals_load(void) {
@@ -5187,6 +5325,13 @@ static void profile_inbox_received_handler(DictionaryIterator *iter,
     graph_settings_set_minutes(tuple_to_int(tuple));
   }
 
+  tuple = dict_find(iter, MESSAGE_KEY_AutoPause);
+  if (tuple) {
+    s_auto_pause_enabled = tuple_to_int(tuple) == 1;
+    persist_write_int(AUTO_PAUSE_PERSIST_KEY, s_auto_pause_enabled ? 1 : 0);
+    auto_pause_update_accel();
+  }
+
   tuple = dict_find(iter, MESSAGE_KEY_VibrationLevel);
   if (tuple) {
     int level = tuple_to_int(tuple);
@@ -5247,7 +5392,7 @@ static void rescue_save(void) {
     return;
   }
 
-  if (!s_is_paused) {
+  if (!s_is_paused && !s_auto_suspended) {
     refresh_steps_now();
   }
 

@@ -56,7 +56,8 @@
       "GoalWeekDistanceKm",
       "GoalWeekSessions",
       "VibrationLevel",
-      "HrGraphMinutes"
+      "HrGraphMinutes",
+      "AutoPause"
     ],
     "resources": {
       "media": [
