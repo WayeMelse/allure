@@ -14,6 +14,19 @@
     "uuid": "74fd9950-e0f4-48b8-8a4f-aff3e1210aad",
     "sdkVersion": "3",
     "enableMultiJS": true,
+    "manifestVersion": 2,
+    "usesPermissions": [
+      {
+        "name": "ReadMusic",
+        "reason": "To show the track playing during a session",
+        "required": false
+      },
+      {
+        "name": "ControlMusic",
+        "reason": "To play, pause and skip tracks from the watch",
+        "required": false
+      }
+    ],
     "capabilities": [
       "health",
       "configurable"
@@ -57,7 +70,12 @@
       "GoalWeekSessions",
       "VibrationLevel",
       "HrGraphMinutes",
-      "AutoPause"
+      "AutoPause",
+      "MusicScreen",
+      "MusicTitle",
+      "MusicArtist",
+      "MusicPlaying",
+      "MusicCommand"
     ],
     "resources": {
       "media": [

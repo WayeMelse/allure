@@ -176,6 +176,16 @@ var AUTO_PAUSE_TEXTS = {
 };
 var tap = AUTO_PAUSE_TEXTS[language] || AUTO_PAUSE_TEXTS.en;
 
+var MUSIC_TEXTS = {
+  en: { title: 'Music', on: 'Show the Music screen', hint: 'During a session, press Down until the Music screen: it shows the track playing on your phone. On this screen the middle button plays or pauses, and a long press on Down skips to the next track. Works with Android phones.' },
+  fr: { title: 'Musique', on: 'Afficher l\u2019\u00e9cran Musique', hint: 'Pendant une s\u00e9ance, appuyez sur Bas jusqu\u2019\u00e0 l\u2019\u00e9cran Musique : il montre le morceau en cours sur votre t\u00e9l\u00e9phone. Sur cet \u00e9cran, le bouton du milieu met en lecture ou en pause, et un appui long sur Bas passe au morceau suivant. Fonctionne avec les t\u00e9l\u00e9phones Android.' },
+  de: { title: 'Musik', on: 'Musik-Bildschirm anzeigen', hint: 'Dr\u00fccken Sie w\u00e4hrend einer Einheit auf Unten bis zum Musik-Bildschirm: Er zeigt den Titel, der auf Ihrem Telefon l\u00e4uft. Auf diesem Bildschirm startet oder pausiert die mittlere Taste die Wiedergabe, und langes Dr\u00fccken auf Unten springt zum n\u00e4chsten Titel. Funktioniert mit Android-Telefonen.' },
+  es: { title: 'M\u00fasica', on: 'Mostrar la pantalla M\u00fasica', hint: 'Durante una sesi\u00f3n, pulse Abajo hasta la pantalla M\u00fasica: muestra la canci\u00f3n que suena en su tel\u00e9fono. En esta pantalla, el bot\u00f3n central reproduce o pausa, y una pulsaci\u00f3n larga en Abajo pasa a la siguiente canci\u00f3n. Funciona con tel\u00e9fonos Android.' },
+  it: { title: 'Musica', on: 'Mostra la schermata Musica', hint: 'Durante una sessione, premi Gi\u00f9 fino alla schermata Musica: mostra il brano in riproduzione sul telefono. In questa schermata il pulsante centrale avvia o mette in pausa, e una pressione lunga su Gi\u00f9 passa al brano successivo. Funziona con i telefoni Android.' },
+  pt: { title: 'M\u00fasica', on: 'Mostrar o ecr\u00e3 M\u00fasica', hint: 'Durante uma sess\u00e3o, prima Baixo at\u00e9 ao ecr\u00e3 M\u00fasica: mostra a faixa que est\u00e1 a tocar no telefone. Neste ecr\u00e3, o bot\u00e3o do meio reproduz ou pausa, e um toque longo em Baixo passa \u00e0 faixa seguinte. Funciona com telefones Android.' }
+};
+var tmu = MUSIC_TEXTS[language] || MUSIC_TEXTS.en;
+
 module.exports = [
   { "type": "heading", "defaultValue": "Allure" },
   { "type": "text", "defaultValue": t.intro },
@@ -234,6 +244,15 @@ module.exports = [
       { "type": "toggle", "messageKey": "AutoPause", "label": tap.on,
         "defaultValue": false },
       { "type": "text", "defaultValue": tap.hint }
+    ]
+  },
+  {
+    "type": "section",
+    "items": [
+      { "type": "heading", "defaultValue": tmu.title },
+      { "type": "toggle", "messageKey": "MusicScreen", "label": tmu.on,
+        "defaultValue": true },
+      { "type": "text", "defaultValue": tmu.hint }
     ]
   },
   {

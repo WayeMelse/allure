@@ -38,6 +38,7 @@ typedef enum {
   METRIC_PACE,
   METRIC_ZONE_HISTORY,
   METRIC_SPEED,
+  METRIC_MUSIC,
   METRIC_COUNT
 } WorkoutMetric;
 
@@ -275,6 +276,16 @@ static bool s_is_paused = false;
 // suspension, les mesures sont figees comme en pause, mais la seance repart
 // toute seule.
 #define AUTO_PAUSE_PERSIST_KEY 24
+#define MUSIC_SCREEN_PERSIST_KEY 25
+
+// Ecran Musique : morceau en cours sur le telephone (plugin Musique de
+// l'application Pebble), recu par AppMessage. Rien n'est stocke.
+#define MUSIC_COMMAND_PLAY_PAUSE 1
+#define MUSIC_COMMAND_NEXT 2
+static bool s_music_screen_enabled = true;
+static char s_music_title[48];
+static char s_music_artist[40];
+static bool s_music_playing = false;
 #define AUTO_PAUSE_ACCEL_HZ ACCEL_SAMPLING_25HZ
 #define AUTO_PAUSE_ACCEL_BATCH 25
 static bool s_auto_pause_enabled = false;
@@ -422,6 +433,30 @@ static void draw_bulb_icon(GContext *ctx, int16_t x, int16_t y,
 
   graphics_draw_line(ctx, GPoint(x + 4, y + 14), GPoint(x + 10, y + 14));
   graphics_draw_line(ctx, GPoint(x + 5, y + 17), GPoint(x + 9, y + 17));
+}
+
+static void draw_music_icon(GContext *ctx, int16_t x, int16_t y, GColor color) {
+  // Deux croches reliees : tetes, hampes et barre.
+  graphics_context_set_fill_color(ctx, color);
+  graphics_fill_circle(ctx, GPoint(x + 3, y + 15), 3);
+  graphics_fill_circle(ctx, GPoint(x + 12, y + 13), 3);
+  graphics_fill_rect(ctx, GRect(x + 5, y + 3, 2, 12), 0, GCornerNone);
+  graphics_fill_rect(ctx, GRect(x + 14, y + 1, 2, 12), 0, GCornerNone);
+  for (int16_t i = 0; i < 3; i++) {
+    graphics_draw_line(ctx, GPoint(x + 5, y + 3 + i), GPoint(x + 15, y + 1 + i));
+  }
+}
+
+static void draw_next_track_icon(GContext *ctx, int16_t x, int16_t y,
+                                 GColor color) {
+  // Deux triangles cote a cote (">>"), 18 x 10 pixels.
+  graphics_context_set_fill_color(ctx, color);
+  for (int16_t row = 0; row < 5; row++) {
+    graphics_fill_rect(ctx, GRect(x, y + row, row + 1, 1), 0, GCornerNone);
+    graphics_fill_rect(ctx, GRect(x, y + 9 - row, row + 1, 1), 0, GCornerNone);
+    graphics_fill_rect(ctx, GRect(x + 9, y + row, row + 1, 1), 0, GCornerNone);
+    graphics_fill_rect(ctx, GRect(x + 9, y + 9 - row, row + 1, 1), 0, GCornerNone);
+  }
 }
 
 static void draw_check_icon(GContext *ctx, int16_t x, int16_t y, GColor color) {
@@ -1403,6 +1438,35 @@ static void get_metric_text_measures(void) {
   }
 }
 
+// Moitie basse de l'ecran Musique : titre, artiste, et l'etat en libelle.
+static void workout_music_draw(GContext *ctx, GRect bounds,
+                               int16_t content_width, int16_t half_height) {
+  graphics_context_set_text_color(ctx, GColorBlack);
+  if (s_music_title[0] == '\0') {
+    graphics_draw_text(
+        ctx, tr(STR_MUSIC_NONE), fonts_get_system_font(FONT_KEY_GOTHIC_24_BOLD),
+        GRect(4, half_height + 30, content_width - 8, 30),
+        GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
+  } else {
+    graphics_draw_text(
+        ctx, s_music_title, fonts_get_system_font(FONT_KEY_GOTHIC_28_BOLD),
+        GRect(4, half_height + 14, content_width - 8, 34),
+        GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
+    graphics_draw_text(
+        ctx, s_music_artist, fonts_get_system_font(FONT_KEY_GOTHIC_24),
+        GRect(4, half_height + 46, content_width - 8, 30),
+        GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
+  }
+  graphics_context_set_text_color(ctx, SECONDARY_TEXT_COLOR);
+  graphics_draw_text(
+      ctx,
+      tr(s_music_title[0] != '\0' && !s_music_playing
+         ? STR_MUSIC_PAUSED : STR_LABEL_MUSIC),
+      fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD),
+      GRect(0, half_height + 80, content_width, 24),
+      GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
+}
+
 static void workout_layer_update_proc(Layer *layer, GContext *ctx) {
   GRect bounds = layer_get_bounds(layer);
   const int16_t side_bar_width = SIDE_BAR_WIDTH;
@@ -1480,7 +1544,9 @@ static void workout_layer_update_proc(Layer *layer, GContext *ctx) {
         GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft, NULL);
   }
 
-  if (s_current_metric == METRIC_ZONE_HISTORY) {
+  if (s_current_metric == METRIC_MUSIC) {
+    workout_music_draw(ctx, bounds, content_width, half_height);
+  } else if (s_current_metric == METRIC_ZONE_HISTORY) {
     workout_zone_history_draw(ctx, bounds, content_width, half_height);
   } else if (s_current_metric == METRIC_HEART_RATE_GRAPH) {
     workout_graph_draw(ctx, bounds, content_width, half_height);
@@ -1574,9 +1640,12 @@ static void workout_layer_update_proc(Layer *layer, GContext *ctx) {
     draw_pause_icon(ctx, content_width + 11, 28, GColorWhite);
   }
 
-  // Bouton du milieu : ampoule en séance, stop en pause
+  // Bouton du milieu : stop en pause ; en séance, note sur l'ecran Musique
+  // (lecture/pause), ampoule sur les autres
   if (s_is_paused || s_auto_suspended) {
     draw_stop_icon(ctx, content_width + 10, 107, GColorWhite);
+  } else if (s_current_metric == METRIC_MUSIC) {
+    draw_music_icon(ctx, content_width + 9, 103, GColorWhite);
   } else {
     draw_bulb_icon(ctx, content_width + 10, 105, GColorWhite, s_stay_awake);
   }
@@ -1584,6 +1653,11 @@ static void workout_layer_update_proc(Layer *layer, GContext *ctx) {
   // Bouton bas : metrique suivante. "MET" remplace par des points de
   // suspension, le reste de la mise en page est inchange.
   graphics_context_set_text_color(ctx, GColorWhite);
+  // Sur l'ecran Musique, un appui long passe au morceau suivant : ">>"
+  // au-dessus des "..." (".../>>" ne tient pas dans la largeur de la barre).
+  if (s_current_metric == METRIC_MUSIC) {
+    draw_next_track_icon(ctx, content_width + 8, 168, GColorWhite);
+  }
   graphics_draw_text(
       ctx,
       "...",
@@ -3900,8 +3974,24 @@ static void workout_up_click_handler(ClickRecognizerRef recognizer,
   layer_mark_dirty(s_workout_layer);
 }
 
+static void music_send_command(int command) {
+  DictionaryIterator *iter;
+  if (app_message_outbox_begin(&iter) == APP_MSG_OK) {
+    dict_write_int32(iter, MESSAGE_KEY_MusicCommand, command);
+    app_message_outbox_send();
+  }
+  vibes_short_pulse();
+}
+
 static void workout_select_click_handler(ClickRecognizerRef recognizer,
                                          void *context) {
+  // Ecran Musique, seance en cours : le bouton du milieu sert a
+  // lecture/pause. En pause ou suspendue, il arrete la seance comme ailleurs.
+  if (s_current_metric == METRIC_MUSIC && !s_is_paused && !s_auto_suspended) {
+    music_send_command(MUSIC_COMMAND_PLAY_PAUSE);
+    return;
+  }
+
   if (s_auto_suspended) {
     // Terminer depuis une suspension : elle devient une pause ordinaire.
     auto_suspend_end();
@@ -3920,6 +4010,10 @@ static void workout_select_click_handler(ClickRecognizerRef recognizer,
 }
 
 static bool is_metric_available(WorkoutMetric metric) {
+  if (metric == METRIC_MUSIC) {
+    return s_music_screen_enabled;
+  }
+
   if (s_selected_activity != ACTIVITY_TRAINING) {
     return true;
   }
@@ -3929,6 +4023,13 @@ static bool is_metric_available(WorkoutMetric metric) {
          metric == METRIC_HEART_RATE ||
          metric == METRIC_HEART_RATE_GRAPH ||
          metric == METRIC_ZONE_HISTORY;
+}
+
+static void workout_down_long_click_handler(ClickRecognizerRef recognizer,
+                                            void *context) {
+  if (s_current_metric == METRIC_MUSIC) {
+    music_send_command(MUSIC_COMMAND_NEXT);
+  }
 }
 
 static WorkoutMetric get_next_metric(WorkoutMetric current) {
@@ -3965,6 +4066,8 @@ static void workout_click_config_provider(void *context) {
   window_single_click_subscribe(BUTTON_ID_UP, workout_up_click_handler);
   window_single_click_subscribe(BUTTON_ID_SELECT, workout_select_click_handler);
   window_single_click_subscribe(BUTTON_ID_DOWN, workout_down_click_handler);
+  window_long_click_subscribe(
+      BUTTON_ID_DOWN, 700, workout_down_long_click_handler, NULL);
   window_single_click_subscribe(BUTTON_ID_BACK, workout_back_click_handler);
   window_long_click_subscribe(
       BUTTON_ID_SELECT,
@@ -5160,6 +5263,8 @@ static void profile_load(void) {
 static void auto_pause_load(void) {
   s_auto_pause_enabled = persist_exists(AUTO_PAUSE_PERSIST_KEY) &&
       persist_read_int(AUTO_PAUSE_PERSIST_KEY) != 0;
+  s_music_screen_enabled = !persist_exists(MUSIC_SCREEN_PERSIST_KEY) ||
+      persist_read_int(MUSIC_SCREEN_PERSIST_KEY) != 0;
 }
 
 static void goals_load(void) {
@@ -5193,8 +5298,40 @@ static int tuple_to_int(const Tuple *tuple) {
   return (int) tuple->value->int32;
 }
 
+// Copie un texte recu en le coupant sur une limite de caractere UTF-8.
+static void music_copy_text(char *dest, size_t size, Tuple *tuple) {
+  dest[0] = '\0';
+  if (!tuple || tuple->type != TUPLE_CSTRING) {
+    return;
+  }
+  const char *source = (const char *) tuple->value;
+  size_t length = strlen(source);
+  if (length >= size) {
+    length = size - 1;
+    while (length > 0 && ((uint8_t) source[length] & 0xC0) == 0x80) {
+      length--;
+    }
+  }
+  memcpy(dest, source, length);
+  dest[length] = '\0';
+}
+
 static void profile_inbox_received_handler(DictionaryIterator *iter,
                                            void *context) {
+  // Morceau en cours : message a part, sans reglage a enregistrer.
+  Tuple *music = dict_find(iter, MESSAGE_KEY_MusicTitle);
+  if (music) {
+    music_copy_text(s_music_title, sizeof(s_music_title), music);
+    music_copy_text(s_music_artist, sizeof(s_music_artist),
+                    dict_find(iter, MESSAGE_KEY_MusicArtist));
+    Tuple *playing = dict_find(iter, MESSAGE_KEY_MusicPlaying);
+    s_music_playing = playing && tuple_to_int(playing) == 1;
+    if (s_workout_layer && s_current_metric == METRIC_MUSIC) {
+      layer_mark_dirty(s_workout_layer);
+    }
+    return;
+  }
+
   Tuple *tuple = dict_find(iter, MESSAGE_KEY_Sex);
   if (tuple) {
     s_profile.is_male = (tuple_to_int(tuple) == 1) ? 1 : 0;
@@ -5330,6 +5467,12 @@ static void profile_inbox_received_handler(DictionaryIterator *iter,
     s_auto_pause_enabled = tuple_to_int(tuple) == 1;
     persist_write_int(AUTO_PAUSE_PERSIST_KEY, s_auto_pause_enabled ? 1 : 0);
     auto_pause_update_accel();
+  }
+
+  tuple = dict_find(iter, MESSAGE_KEY_MusicScreen);
+  if (tuple) {
+    s_music_screen_enabled = tuple_to_int(tuple) == 1;
+    persist_write_int(MUSIC_SCREEN_PERSIST_KEY, s_music_screen_enabled ? 1 : 0);
   }
 
   tuple = dict_find(iter, MESSAGE_KEY_VibrationLevel);

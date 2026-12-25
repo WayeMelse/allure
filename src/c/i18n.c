@@ -99,6 +99,9 @@ static const char *const s_strings[LANGUAGE_COUNT][STR_COUNT] = {
     [STR_TIMELINE_SUMMARY]        = "SUMMARY",
     [STR_TIMELINE_START]          = "START",
     [STR_TIMELINE_END]            = "END",
+    [STR_LABEL_MUSIC]             = "MUSIC",
+    [STR_MUSIC_PAUSED]            = "PAUSED",
+    [STR_MUSIC_NONE]              = "No music",
   },
   [LANGUAGE_FR] = {
     [STR_TOO_LONG] = "Durée trop longue",
@@ -181,6 +184,9 @@ static const char *const s_strings[LANGUAGE_COUNT][STR_COUNT] = {
     [STR_TIMELINE_SUMMARY]        = "RÉSUMÉ",
     [STR_TIMELINE_START]          = "DÉBUT",
     [STR_TIMELINE_END]            = "FIN",
+    [STR_LABEL_MUSIC]             = "MUSIQUE",
+    [STR_MUSIC_PAUSED]            = "EN PAUSE",
+    [STR_MUSIC_NONE]              = "Aucune musique",
   },
   [LANGUAGE_DE] = {
     [STR_TOO_LONG] = "Einheit zu lang",
@@ -263,6 +269,9 @@ static const char *const s_strings[LANGUAGE_COUNT][STR_COUNT] = {
     [STR_TIMELINE_SUMMARY]        = "ÜBERSICHT",
     [STR_TIMELINE_START]          = "START",
     [STR_TIMELINE_END]            = "ENDE",
+    [STR_LABEL_MUSIC]             = "MUSIK",
+    [STR_MUSIC_PAUSED]            = "PAUSIERT",
+    [STR_MUSIC_NONE]              = "Keine Musik",
   },
   [LANGUAGE_ES] = {
     [STR_TOO_LONG] = "Sesión demasiado larga",
@@ -345,6 +354,9 @@ static const char *const s_strings[LANGUAGE_COUNT][STR_COUNT] = {
     [STR_TIMELINE_SUMMARY]        = "RESUMEN",
     [STR_TIMELINE_START]          = "INICIO",
     [STR_TIMELINE_END]            = "FIN",
+    [STR_LABEL_MUSIC]             = "MÚSICA",
+    [STR_MUSIC_PAUSED]            = "EN PAUSA",
+    [STR_MUSIC_NONE]              = "Sin música",
   },
   [LANGUAGE_IT] = {
     [STR_TOO_LONG] = "Sessione troppo lunga",
@@ -427,6 +439,9 @@ static const char *const s_strings[LANGUAGE_COUNT][STR_COUNT] = {
     [STR_TIMELINE_SUMMARY]        = "RIEPILOGO",
     [STR_TIMELINE_START]          = "INIZIO",
     [STR_TIMELINE_END]            = "FINE",
+    [STR_LABEL_MUSIC]             = "MUSICA",
+    [STR_MUSIC_PAUSED]            = "IN PAUSA",
+    [STR_MUSIC_NONE]              = "Nessuna musica",
   },
   [LANGUAGE_PT] = {
     [STR_TOO_LONG] = "Sessão demasiado longa",
@@ -509,6 +524,9 @@ static const char *const s_strings[LANGUAGE_COUNT][STR_COUNT] = {
     [STR_TIMELINE_SUMMARY]        = "RESUMO",
     [STR_TIMELINE_START]          = "INÍCIO",
     [STR_TIMELINE_END]            = "FIM",
+    [STR_LABEL_MUSIC]             = "MÚSICA",
+    [STR_MUSIC_PAUSED]            = "EM PAUSA",
+    [STR_MUSIC_NONE]              = "Sem música",
   },
 };
 
