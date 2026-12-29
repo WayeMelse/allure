@@ -75,7 +75,8 @@
       "MusicTitle",
       "MusicArtist",
       "MusicPlaying",
-      "MusicCommand"
+      "MusicCommand",
+      "ShowTimeline"
     ],
     "resources": {
       "media": [

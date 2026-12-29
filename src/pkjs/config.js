@@ -186,6 +186,16 @@ var MUSIC_TEXTS = {
 };
 var tmu = MUSIC_TEXTS[language] || MUSIC_TEXTS.en;
 
+var TIMELINE_TEXTS = {
+  en: { title: 'Timeline', on: 'Show the timeline', hint: 'After a session, the timeline replays it step by step: start, zone changes, distance and calorie milestones, end. When it is off, the summary opens directly.' },
+  fr: { title: 'Frise', on: 'Afficher la frise', hint: 'Apr\u00e8s une s\u00e9ance, la frise la retrace \u00e9tape par \u00e9tape : d\u00e9part, changements de zone, paliers de distance et de calories, fin. D\u00e9sactiv\u00e9e, le r\u00e9sum\u00e9 s\u2019ouvre directement.' },
+  de: { title: 'Zeitleiste', on: 'Zeitleiste anzeigen', hint: 'Nach einer Einheit zeigt die Zeitleiste sie Schritt f\u00fcr Schritt: Start, Zonenwechsel, Strecken- und Kalorienmarken, Ende. Ist sie aus, \u00f6ffnet sich direkt die Zusammenfassung.' },
+  es: { title: 'Cronolog\u00eda', on: 'Mostrar la cronolog\u00eda', hint: 'Tras una sesi\u00f3n, la cronolog\u00eda la repasa paso a paso: inicio, cambios de zona, hitos de distancia y calor\u00edas, final. Si est\u00e1 desactivada, el resumen se abre directamente.' },
+  it: { title: 'Cronologia', on: 'Mostra la cronologia', hint: 'Dopo una sessione, la cronologia la ripercorre passo dopo passo: inizio, cambi di zona, traguardi di distanza e calorie, fine. Se \u00e8 disattivata, si apre subito il riepilogo.' },
+  pt: { title: 'Cronologia', on: 'Mostrar a cronologia', hint: 'Ap\u00f3s uma sess\u00e3o, a cronologia percorre-a passo a passo: in\u00edcio, mudan\u00e7as de zona, marcos de dist\u00e2ncia e calorias, fim. Desativada, o resumo abre diretamente.' }
+};
+var ttl = TIMELINE_TEXTS[language] || TIMELINE_TEXTS.en;
+
 module.exports = [
   { "type": "heading", "defaultValue": "Allure" },
   { "type": "text", "defaultValue": t.intro },
@@ -253,6 +263,15 @@ module.exports = [
       { "type": "toggle", "messageKey": "MusicScreen", "label": tmu.on,
         "defaultValue": true },
       { "type": "text", "defaultValue": tmu.hint }
+    ]
+  },
+  {
+    "type": "section",
+    "items": [
+      { "type": "heading", "defaultValue": ttl.title },
+      { "type": "toggle", "messageKey": "ShowTimeline", "label": ttl.on,
+        "defaultValue": true },
+      { "type": "text", "defaultValue": ttl.hint }
     ]
   },
   {

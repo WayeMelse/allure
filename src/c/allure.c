@@ -277,17 +277,20 @@ static bool s_is_paused = false;
 // toute seule.
 #define AUTO_PAUSE_PERSIST_KEY 24
 #define MUSIC_SCREEN_PERSIST_KEY 25
+#define TIMELINE_PERSIST_KEY 26
 
 // Ecran Musique : morceau en cours sur le telephone (plugin Musique de
 // l'application Pebble), recu par AppMessage. Rien n'est stocke.
 #define MUSIC_COMMAND_PLAY_PAUSE 1
 #define MUSIC_COMMAND_NEXT 2
 static bool s_music_screen_enabled = true;
+// Frise affichee apres la seance, avant le resume.
+static bool s_timeline_enabled = true;
 static char s_music_title[48];
 static char s_music_artist[40];
 static bool s_music_playing = false;
-#define AUTO_PAUSE_ACCEL_HZ ACCEL_SAMPLING_25HZ
-#define AUTO_PAUSE_ACCEL_BATCH 25
+#define AUTO_PAUSE_ACCEL_HZ ACCEL_SAMPLING_10HZ
+#define AUTO_PAUSE_ACCEL_BATCH 10
 static bool s_auto_pause_enabled = false;
 static bool s_auto_suspended = false;
 static bool s_accel_subscribed = false;
@@ -1154,11 +1157,12 @@ static void workout_zone_history_draw(
   static const GColor colors[JOURNAL_ZONE_COUNT] = {
     COLOR_LEVEL_1, COLOR_LEVEL_2, COLOR_LEVEL_3, COLOR_LEVEL_4, COLOR_LEVEL_5
   };
-  GFont font = fonts_get_system_font(FONT_KEY_GOTHIC_14);
+  // En-tete en gras et plus grand, lisible en pleine seance.
+  GFont font = fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD);
   graphics_context_set_text_color(ctx, GColorBlack);
   graphics_draw_text(
       ctx, tr(STR_LABEL_ZONE_HISTORY), font,
-      GRect(6, top + 2, content_width - 72, 20),
+      GRect(6, top + 2, content_width - 72, 24),
       GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft, NULL);
 
   int count = s_zone_pass_count;
@@ -1183,21 +1187,21 @@ static void workout_zone_history_draw(
       longest = s_zone_passes[i].duration_seconds;
     }
   }
-  // Meme echelle pour toutes les barres, par paliers de deux minutes.
-  uint64_t scale = (((uint64_t) longest + 119) / 120) * 120;
-  if (scale < 120) {
-    scale = 120;
+  // Meme echelle pour toutes les barres, par paliers d'une minute.
+  uint64_t scale = (((uint64_t) longest + 59) / 60) * 60;
+  if (scale < 60) {
+    scale = 60;
   }
   char scale_text[24];
   snprintf(scale_text, sizeof(scale_text), "%lu min",
            (unsigned long) (scale / 60));
   graphics_draw_text(
       ctx, scale_text, font,
-      GRect(content_width - 66, top + 2, 60, 20),
+      GRect(content_width - 66, top + 2, 60, 24),
       GTextOverflowModeTrailingEllipsis, GTextAlignmentRight, NULL);
 
-  const int16_t graph_top = top + 26;
-  const int16_t bottom = bounds.size.h - 26;
+  const int16_t graph_top = top + 30;
+  const int16_t bottom = bounds.size.h - 10;
   const int16_t height = bottom - graph_top;
   const int16_t gap = 4;
   const int16_t bar_width =
@@ -1240,20 +1244,6 @@ static void workout_zone_history_draw(
           ctx, GPoint(x, bottom + 3), GPoint(x + bar_width - 1, bottom + 3));
     }
   }
-
-  const ZonePass *latest = &s_zone_passes[count - 1];
-  if (latest->zone < JOURNAL_ZONE_COUNT) {
-    char current_text[48];
-    snprintf(current_text, sizeof(current_text), "%s %lu:%02lu",
-             tr(STR_WORKOUT_ZONE_1 + latest->zone),
-             (unsigned long) (latest->duration_seconds / 60),
-             (unsigned long) (latest->duration_seconds % 60));
-    graphics_context_set_text_color(ctx, GColorBlack);
-    graphics_draw_text(
-        ctx, current_text, font,
-        GRect(6, bottom + 7, content_width - 12, 19),
-        GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
-  }
 }
 
 static void workout_graph_draw(
@@ -1284,15 +1274,18 @@ static void workout_graph_draw(
 
   char label[64];
   snprintf(label, sizeof(label), "%s (bpm)", tr(STR_LABEL_HEART_RATE));
+  // Titre en gras et plus grand, comme l'historique des zones ; les
+  // reperes 80 et 180 restent en petit.
   GFont font = fonts_get_system_font(FONT_KEY_GOTHIC_14);
   graphics_context_set_text_color(ctx, GColorBlack);
   graphics_draw_text(
-      ctx, label, font, GRect(0, top + 2, content_width, 20),
+      ctx, label, fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD),
+      GRect(0, top + 2, content_width, 24),
       GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
 
   const int16_t left = 24;
   const int16_t right = content_width - 6;
-  const int16_t graph_top = top + 28;
+  const int16_t graph_top = top + 32;
   const int16_t bottom = bounds.size.h - 8;
   const int16_t height = bottom - graph_top;
   const int range = maximum - minimum;
@@ -2226,8 +2219,57 @@ static bool auto_pause_tick(void) {
   return s_auto_suspended;
 }
 
+// Capteur cardiaque : une mesure toutes les 2 s en seance (le rythme de
+// lecture de l'appli), rythme normal de la montre pendant une pause manuelle.
+#define HEART_RATE_SENSOR_PERIOD_SECONDS 2
+static int s_heart_rate_sensor_period = -1;
+
+static void heart_rate_sensor_update(void) {
+  int wanted = (s_workout_layer != NULL && !s_is_paused)
+      ? HEART_RATE_SENSOR_PERIOD_SECONDS : 0;
+  if (wanted != s_heart_rate_sensor_period) {
+    health_service_set_heart_rate_sample_period(wanted);
+    s_heart_rate_sensor_period = wanted;
+  }
+}
+
+// Redessine l'ecran de seance seulement si ce qu'il montre a change.
+static char s_workout_drawn_signature[128];
+
+static void workout_redraw_if_changed(void) {
+  if (s_workout_layer == NULL) {
+    return;
+  }
+  update_clock_text();
+  get_metric_text();
+
+  // Ecrans qui changent avec le temps : barres des zones toutes les 10 s,
+  // graphique a chaque nouvelle mesure (toutes les 30 s).
+  long timed = 0;
+  if (s_current_metric == METRIC_ZONE_HISTORY) {
+    timed = s_elapsed_seconds / 10;
+  } else if (s_current_metric == METRIC_HEART_RATE_GRAPH) {
+    timed = s_elapsed_seconds / GRAPH_SAMPLE_SECONDS;
+  }
+
+  char signature[128];
+  snprintf(signature, sizeof(signature),
+           "%s|%s|%s|%s|%s|%d|%d|%d|%d|%d|%d|%ld",
+           s_clock_text, s_clock_suffix_text, s_metric_value_text,
+           s_metric_unit_text, s_metric_label_text, (int) s_current_metric,
+           s_is_paused, s_auto_suspended, s_stay_awake,
+           s_heart_rate_available,
+           (int) get_heart_rate_color(s_current_bpm).argb, timed);
+  if (strcmp(signature, s_workout_drawn_signature) != 0) {
+    strncpy(s_workout_drawn_signature, signature,
+            sizeof(s_workout_drawn_signature) - 1);
+    layer_mark_dirty(s_workout_layer);
+  }
+}
+
 static void workout_tick_handler(struct tm *tick_time,
                                  TimeUnits units_changed) {
+  heart_rate_sensor_update();
   if (!s_is_paused && auto_pause_tick()) {
     // Suspendue : compte comme une pause dans la duree totale.
     s_paused_seconds++;
@@ -2248,9 +2290,7 @@ static void workout_tick_handler(struct tm *tick_time,
     s_paused_seconds++;
   }
 
-  if (s_workout_layer != NULL) {
-    layer_mark_dirty(s_workout_layer);
-  }
+  workout_redraw_if_changed();
 }
 
 static void countdown_timer_handler(void *context) {
@@ -4342,9 +4382,10 @@ static void workout_window_load(Window *window) {
     rescue_apply();
   }
 
-  health_service_set_heart_rate_sample_period(1);
-
   s_workout_layer = layer_create(bounds);
+  s_workout_drawn_signature[0] = '\0';
+  s_heart_rate_sensor_period = -1;
+  heart_rate_sensor_update();
   layer_set_update_proc(s_workout_layer, workout_layer_update_proc);
   layer_add_child(window_layer, s_workout_layer);
 
@@ -4358,6 +4399,7 @@ static void workout_window_unload(Window *window) {
   tick_timer_service_unsubscribe();
 
   health_service_set_heart_rate_sample_period(0);
+  s_heart_rate_sensor_period = -1;
 
   // Give the backlight back to automatic control: otherwise the
   // "stay awake" mode would keep it on after the workout ends.
@@ -4613,8 +4655,11 @@ static void stop_confirm_select_click_handler(ClickRecognizerRef recognizer,
     // Seance terminee qui ne peut pas etre enregistree : rien a proteger.
     rescue_clear();
     window_stack_push(s_summary_window, true);
-  } else {
+  } else if (s_timeline_enabled) {
     window_stack_push(s_timeline_window, true);
+  } else {
+    // Frise desactivee : directement le resume.
+    window_stack_push(s_summary_window, true);
   }
 }
 
@@ -5678,6 +5723,8 @@ static void auto_pause_load(void) {
       persist_read_int(AUTO_PAUSE_PERSIST_KEY) != 0;
   s_music_screen_enabled = !persist_exists(MUSIC_SCREEN_PERSIST_KEY) ||
       persist_read_int(MUSIC_SCREEN_PERSIST_KEY) != 0;
+  s_timeline_enabled = !persist_exists(TIMELINE_PERSIST_KEY) ||
+      persist_read_int(TIMELINE_PERSIST_KEY) != 0;
 }
 
 static void goals_load(void) {
@@ -5880,6 +5927,12 @@ static void profile_inbox_received_handler(DictionaryIterator *iter,
     s_auto_pause_enabled = tuple_to_int(tuple) == 1;
     persist_write_int(AUTO_PAUSE_PERSIST_KEY, s_auto_pause_enabled ? 1 : 0);
     auto_pause_update_accel();
+  }
+
+  tuple = dict_find(iter, MESSAGE_KEY_ShowTimeline);
+  if (tuple) {
+    s_timeline_enabled = tuple_to_int(tuple) == 1;
+    persist_write_int(TIMELINE_PERSIST_KEY, s_timeline_enabled ? 1 : 0);
   }
 
   tuple = dict_find(iter, MESSAGE_KEY_MusicScreen);
