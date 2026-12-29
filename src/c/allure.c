@@ -88,6 +88,7 @@ typedef enum {
 
 // Reglage du chiffre du compte a rebours (ecran Emery 200x228)
 #define COUNTDOWN_LAYER_HEIGHT 130
+#define COUNTDOWN_START 3
 #define COUNTDOWN_Y_ADJUST 0
 #define WORKOUT_CLOCK_Y_ADJUST (-8)
 #define SUMMARY_UNIT_Y_OFFSET 6
@@ -200,6 +201,9 @@ static int s_journal_selection = 0;
 static int s_journal_first_visible = 0;
 static int s_journal_count = 0;
 static JournalSession s_journal_list[JOURNAL_SLOTS];
+// Totaux des 7 derniers jours, calcules a l'ouverture du journal.
+static int s_week_sessions = 0;
+static uint32_t s_week_distance_m = 0;
 static Window *s_detail_window;
 static Layer *s_detail_layer;
 static JournalSession s_detail_session;
@@ -261,7 +265,7 @@ static Layer *s_workout_layer;
 static Layer *s_stop_confirm_layer;
 static Layer *s_summary_layer;
 
-static TextLayer *s_countdown_activity_layer;
+static Layer *s_countdown_ring_layer;
 static TextLayer *s_countdown_number_layer;
 
 static Activity s_selected_activity = ACTIVITY_WALK;
@@ -597,6 +601,15 @@ static void menu_layer_update_proc(Layer *layer, GContext *ctx) {
   }
 }
 
+static int64_t s_countdown_start_ms = 0;
+
+static int64_t countdown_now_ms(void) {
+  time_t seconds;
+  uint16_t milliseconds;
+  time_ms(&seconds, &milliseconds);
+  return (int64_t) seconds * 1000 + milliseconds;
+}
+
 static void update_countdown_text(void) {
   snprintf(
       s_countdown_text,
@@ -605,6 +618,9 @@ static void update_countdown_text(void) {
       s_countdown_value);
 
   text_layer_set_text(s_countdown_number_layer, s_countdown_text);
+  if (s_countdown_ring_layer != NULL) {
+    layer_mark_dirty(s_countdown_ring_layer);
+  }
 }
 
 static void update_clock_text(void) {
@@ -1590,6 +1606,37 @@ static void workout_music_draw(GContext *ctx, GRect bounds,
       GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
 }
 
+// Barre vers l'objectif de seance ; verte une fois l'objectif atteint.
+static void workout_draw_goal_bar(GContext *ctx, int16_t content_width,
+                                  int16_t y, uint32_t value, uint32_t goal) {
+  const int16_t left = 12;
+  const int16_t width = content_width - 2 * left;
+  bool reached = value >= goal;
+  int16_t filled = reached ? width
+      : (int16_t) ((uint64_t) value * width / goal);
+  if (filled > 0) {
+    graphics_context_set_fill_color(
+        ctx, reached ? GColorIslamicGreen : GColorBlack);
+    graphics_fill_rect(ctx, GRect(left, y, filled, 8), 3, GCornersAll);
+  }
+  graphics_context_set_stroke_color(ctx, GColorBlack);
+  graphics_draw_round_rect(ctx, GRect(left, y, width, 8), 3);
+}
+
+static void workout_draw_metric_gauge(GContext *ctx, int16_t content_width,
+                                      int16_t y) {
+  if (s_goals.session_goal > 0) {
+    if (s_current_metric == METRIC_STEPS && s_goals.goal_is_steps) {
+      workout_draw_goal_bar(ctx, content_width, y,
+                            (uint32_t) s_current_steps, s_goals.session_goal);
+    } else if (s_current_metric == METRIC_DISTANCE && !s_goals.goal_is_steps) {
+      workout_draw_goal_bar(ctx, content_width, y,
+                            (uint32_t) get_distance_meters(),
+                            s_goals.session_goal);
+    }
+  }
+}
+
 static void workout_layer_update_proc(Layer *layer, GContext *ctx) {
   GRect bounds = layer_get_bounds(layer);
   const int16_t side_bar_width = SIDE_BAR_WIDTH;
@@ -1692,6 +1739,10 @@ static void workout_layer_update_proc(Layer *layer, GContext *ctx) {
   } else {
     bool heart_rate_unavailable =
         (s_current_metric == METRIC_HEART_RATE && !s_heart_rate_available);
+
+    // Entre l'heure et la valeur : progression vers l'objectif de seance
+    // (pas, distance).
+    workout_draw_metric_gauge(ctx, content_width, half_height + 9);
     bool has_unit = (s_metric_unit_text[0] != '\0');
 
     if (heart_rate_unavailable) {
@@ -2321,7 +2372,8 @@ static void countdown_timer_handler(void *context) {
 }
 
 static void start_countdown(void) {
-  s_countdown_value = 3;
+  s_countdown_value = COUNTDOWN_START;
+  s_countdown_start_ms = countdown_now_ms();
 
   window_stack_push(s_countdown_window, true);
 
@@ -2544,7 +2596,7 @@ static void draw_text_small_min(
 
 static void journal_layer_update_proc(Layer *layer, GContext *ctx) {
   GRect bounds = layer_get_bounds(layer);
-  const int16_t first_row_y = 36;
+  const int16_t first_row_y = 68;
   const int16_t compact_height = 32;
   const int16_t expanded_height = 64;
   GFont date_font = fonts_get_system_font(FONT_KEY_GOTHIC_28_BOLD);
@@ -2561,6 +2613,30 @@ static void journal_layer_update_proc(Layer *layer, GContext *ctx) {
         fonts_get_system_font(FONT_KEY_GOTHIC_28_BOLD),
         GRect(offset, 4, bounds.size.w, 32),
         GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter);
+  }
+
+  // Les 7 derniers jours : seances, distance et barre vers l'objectif.
+  {
+    char sessions_text[24];
+    char distance_text[24];
+    int hundredths = get_distance_hundredths((int) s_week_distance_m);
+    snprintf(sessions_text, sizeof(sessions_text), "%d %s",
+             s_week_sessions,
+             tr(s_week_sessions == 1 ? STR_UNIT_SESSION : STR_UNIT_SESSIONS));
+    snprintf(distance_text, sizeof(distance_text), "%d.%d %s",
+             hundredths / 100, (hundredths % 100) / 10, get_distance_unit());
+    GFont week_font = fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD);
+    graphics_context_set_text_color(ctx, GColorBlack);
+    graphics_draw_text(ctx, sessions_text, week_font,
+        GRect(8, 35, bounds.size.w / 2, 22),
+        GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft, NULL);
+    graphics_draw_text(ctx, distance_text, week_font,
+        GRect(bounds.size.w / 2, 35, bounds.size.w / 2 - 8, 22),
+        GTextOverflowModeTrailingEllipsis, GTextAlignmentRight, NULL);
+    if (s_goals.week_distance_m > 0) {
+      workout_draw_goal_bar(ctx, bounds.size.w, 58,
+                            s_week_distance_m, s_goals.week_distance_m);
+    }
   }
 
   if (s_journal_count == 0) {
@@ -2619,8 +2695,9 @@ static void journal_layer_update_proc(Layer *layer, GContext *ctx) {
     }
     timeline_format_clock(start_time, time_text, sizeof(time_text));
 
+    // Selection noire et texte blanc, comme le menu.
     if (selected) {
-      graphics_context_set_fill_color(ctx, ACCENT_YELLOW);
+      graphics_context_set_fill_color(ctx, GColorBlack);
       graphics_fill_rect(
           ctx, GRect(4, row_y, bounds.size.w - 8, row_height - 1),
           4, GCornersAll);
@@ -2630,10 +2707,10 @@ static void journal_layer_update_proc(Layer *layer, GContext *ctx) {
     graphics_context_set_fill_color(
         ctx, activity_color(s_journal_list[i].activity));
     graphics_fill_rect(
-        ctx, GRect(6, row_y + 6, 3, (selected ? row_height : 32) - 13),
+        ctx, GRect(6, row_y + 6, 4, (selected ? row_height : 32) - 13),
         1, GCornersAll);
 
-    graphics_context_set_text_color(ctx, GColorBlack);
+    graphics_context_set_text_color(ctx, selected ? GColorWhite : GColorBlack);
     draw_text_small_min(
         ctx, date_text, date_font,
         GRect(12, row_y, 84, 32),
@@ -2738,6 +2815,24 @@ static void journal_window_load(Window *window) {
 
   journal_load_index(&index);
   s_journal_count = index.count;
+
+  {
+    JournalDays days;
+    journal_load_days(&days);
+    time_t now = time(NULL);
+    struct tm *t = localtime(&now);
+    int today = journal_day_number(t->tm_year + 1900, t->tm_mon + 1,
+                                   t->tm_mday);
+    s_week_sessions = 0;
+    s_week_distance_m = 0;
+    for (int i = 0; i < DAYS_WINDOW; i++) {
+      int day = days.days[i].day;
+      if (day != 0 && day <= today && day + (DAYS_WINDOW - 1) >= today) {
+        s_week_sessions += days.days[i].sessions;
+        s_week_distance_m += days.days[i].distance_m;
+      }
+    }
+  }
 
   if (s_journal_selection >= s_journal_count) {
     s_journal_selection = 0;
@@ -4154,35 +4249,63 @@ static void detail_window_unload(Window *window) {
   s_detail_layer = NULL;
 }
 
+#define COUNTDOWN_RING_CENTER_Y 130
+// L'anneau se vide en continu : redessin toutes les 40 ms pendant 3 s.
+#define COUNTDOWN_RING_FRAME_MS 40
+static AppTimer *s_countdown_ring_timer = NULL;
+
+static void countdown_ring_timer_handler(void *context) {
+  s_countdown_ring_timer = NULL;
+  if (s_countdown_ring_layer == NULL) {
+    return;
+  }
+  layer_mark_dirty(s_countdown_ring_layer);
+  if (countdown_now_ms() - s_countdown_start_ms <
+      (int64_t) COUNTDOWN_START * 1000) {
+    s_countdown_ring_timer = app_timer_register(
+        COUNTDOWN_RING_FRAME_MS, countdown_ring_timer_handler, NULL);
+  }
+}
+#define COUNTDOWN_RING_RADIUS 70
+
+// Icone de l'activite en haut, anneau qui se vide a chaque seconde.
+static void countdown_ring_update_proc(Layer *layer, GContext *ctx) {
+  GRect bounds = layer_get_bounds(layer);
+  GColor color = activity_color(s_selected_activity);
+  draw_activity_emoji(ctx, s_selected_activity,
+                      GRect(bounds.size.w / 2 - 30, 0, 60, 50), color);
+
+  GRect ring = GRect(bounds.size.w / 2 - COUNTDOWN_RING_RADIUS,
+                     COUNTDOWN_RING_CENTER_Y - COUNTDOWN_RING_RADIUS,
+                     2 * COUNTDOWN_RING_RADIUS, 2 * COUNTDOWN_RING_RADIUS);
+  graphics_context_set_fill_color(ctx, GColorDarkGray);
+  graphics_fill_radial(ctx, ring, GOvalScaleModeFitCircle, 3, 0,
+                       TRIG_MAX_ANGLE);
+  int64_t total_ms = (int64_t) COUNTDOWN_START * 1000;
+  int64_t left_ms = total_ms - (countdown_now_ms() - s_countdown_start_ms);
+  if (left_ms > total_ms) {
+    left_ms = total_ms;
+  }
+  if (left_ms > 0) {
+    graphics_context_set_fill_color(ctx, color);
+    graphics_fill_radial(ctx, ring, GOvalScaleModeFitCircle, 9, 0,
+                         (int32_t) (TRIG_MAX_ANGLE * left_ms / total_ms));
+  }
+}
+
 static void countdown_window_load(Window *window) {
   Layer *window_layer = window_get_root_layer(window);
   GRect bounds = layer_get_bounds(window_layer);
 
   window_set_background_color(window, GColorBlack);
 
-  s_countdown_activity_layer =
-      text_layer_create(GRect(0, 12, bounds.size.w, 28));
+  s_countdown_ring_layer = layer_create(bounds);
+  layer_set_update_proc(s_countdown_ring_layer, countdown_ring_update_proc);
+  layer_add_child(window_layer, s_countdown_ring_layer);
 
-  text_layer_set_background_color(s_countdown_activity_layer, GColorClear);
-  text_layer_set_text_color(s_countdown_activity_layer, ACCENT_YELLOW);
-  text_layer_set_text(
-      s_countdown_activity_layer,
-      tr(STR_ACTIVITY_WALK + (s_selected_activity)));
-  text_layer_set_text_alignment(
-      s_countdown_activity_layer,
-      GTextAlignmentCenter);
-  text_layer_set_font(
-      s_countdown_activity_layer,
-      fonts_get_system_font(FONT_KEY_GOTHIC_24_BOLD));
-
-  layer_add_child(
-      window_layer,
-      text_layer_get_layer(s_countdown_activity_layer));
-
-  // Calque du chiffre, centre verticalement sur l'ecran. Ajuster la
-  // position avec COUNTDOWN_Y_ADJUST (negatif = plus haut).
-  int16_t number_y =
-      (bounds.size.h - COUNTDOWN_LAYER_HEIGHT) / 2 + COUNTDOWN_Y_ADJUST;
+  // Chiffre centre dans l'anneau. Ajuster avec COUNTDOWN_Y_ADJUST.
+  int16_t number_y = COUNTDOWN_RING_CENTER_Y - COUNTDOWN_LAYER_HEIGHT / 2 +
+                     COUNTDOWN_Y_ADJUST;
 
   s_countdown_number_layer = text_layer_create(
       GRect(0, number_y, bounds.size.w, COUNTDOWN_LAYER_HEIGHT));
@@ -4201,9 +4324,15 @@ static void countdown_window_load(Window *window) {
       text_layer_get_layer(s_countdown_number_layer));
 
   update_countdown_text();
+  s_countdown_ring_timer = app_timer_register(
+      COUNTDOWN_RING_FRAME_MS, countdown_ring_timer_handler, NULL);
 }
 
 static void countdown_window_unload(Window *window) {
+  if (s_countdown_ring_timer != NULL) {
+    app_timer_cancel(s_countdown_ring_timer);
+    s_countdown_ring_timer = NULL;
+  }
   // If the user pressed Back during the countdown, the timer is still
   // pending: cancel it so it never touches the destroyed text layers
   // or pushes the workout window after the user cancelled.
@@ -4215,8 +4344,8 @@ static void countdown_window_unload(Window *window) {
   text_layer_destroy(s_countdown_number_layer);
   s_countdown_number_layer = NULL;
 
-  text_layer_destroy(s_countdown_activity_layer);
-  s_countdown_activity_layer = NULL;
+  layer_destroy(s_countdown_ring_layer);
+  s_countdown_ring_layer = NULL;
 }
 
 static void workout_resume_session(void) {
@@ -4505,7 +4634,7 @@ static void stop_confirm_layer_update_proc(Layer *layer, GContext *ctx) {
   GFont font_24 = fonts_get_system_font(FONT_KEY_GOTHIC_24_BOLD);
   GFont font_18 = fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD);
 
-  graphics_context_set_fill_color(ctx, ACCENT_YELLOW);
+  graphics_context_set_fill_color(ctx, GColorWhite);
   graphics_fill_rect(
       ctx,
       GRect(0, 0, content_width, bounds.size.h),
@@ -4557,8 +4686,9 @@ static void stop_confirm_layer_update_proc(Layer *layer, GContext *ctx) {
       text_y = y + 1;
     }
 
+    // Selection noire, texte blanc, comme le menu. Chaque effort garde une
+    // pastille de la couleur d'intensite qui lui correspond.
     GColor text_color = GColorBlack;
-
     if (selected) {
       graphics_context_set_fill_color(ctx, GColorBlack);
       graphics_fill_rect(
@@ -4566,18 +4696,12 @@ static void stop_confirm_layer_update_proc(Layer *layer, GContext *ctx) {
           GRect(4, y, content_width - 8, EFFORT_ROW_HEIGHT - 2),
           4,
           GCornersAll);
-
-      if (i == 0) {
-        text_color = GColorWhite;
-      } else {
-        text_color = get_text_color_for_background(effort_colors[i - 1]);
-        graphics_context_set_fill_color(ctx, effort_colors[i - 1]);
-        graphics_fill_rect(
-            ctx,
-            GRect(6, y + 2, content_width - 12, EFFORT_ROW_HEIGHT - 6),
-            3,
-            GCornersAll);
-      }
+      text_color = GColorWhite;
+    }
+    if (i > 0) {
+      graphics_context_set_fill_color(ctx, effort_colors[i - 1]);
+      graphics_fill_circle(
+          ctx, GPoint(16, y + (EFFORT_ROW_HEIGHT - 2) / 2), 5);
     }
 
     graphics_context_set_text_color(ctx, text_color);
@@ -4585,7 +4709,8 @@ static void stop_confirm_layer_update_proc(Layer *layer, GContext *ctx) {
         ctx,
         label,
         row_font,
-        GRect(6, text_y, content_width - 12, EFFORT_ROW_HEIGHT),
+        GRect(i > 0 ? 24 : 6, text_y,
+              content_width - (i > 0 ? 30 : 12), EFFORT_ROW_HEIGHT),
         GTextOverflowModeTrailingEllipsis,
         GTextAlignmentCenter,
         NULL);
@@ -5112,9 +5237,8 @@ static void summary_layer_update_proc(Layer *layer, GContext *ctx) {
   bool too_long = !session_duration_supported();
 
   // Fond blanc : la couleur de l'intensite reste sur sa graduation.
-  GColor background = (s_elapsed_seconds < MINIMUM_SESSION_SECONDS || too_long)
-      ? ACCENT_YELLOW
-      : GColorWhite;
+  // Fond blanc, comme les autres ecrans de fin de seance.
+  GColor background = GColorWhite;
   s_summary_label_color = get_label_color_for_background(background);
   s_summary_value_color = get_text_color_for_background(background);
   graphics_context_set_fill_color(ctx, background);

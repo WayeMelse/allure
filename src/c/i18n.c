@@ -103,6 +103,8 @@ static const char *const s_strings[LANGUAGE_COUNT][STR_COUNT] = {
     [STR_MUSIC_PAUSED]            = "PAUSED",
     [STR_MUSIC_NONE]              = "No music",
     [STR_LABEL_ZONE_TIMELINE]     = "OVER TIME",
+    [STR_UNIT_SESSION]            = "session",
+    [STR_UNIT_SESSIONS]           = "sessions",
   },
   [LANGUAGE_FR] = {
     [STR_TOO_LONG] = "Durée trop longue",
@@ -189,6 +191,8 @@ static const char *const s_strings[LANGUAGE_COUNT][STR_COUNT] = {
     [STR_MUSIC_PAUSED]            = "EN PAUSE",
     [STR_MUSIC_NONE]              = "Aucune musique",
     [STR_LABEL_ZONE_TIMELINE]     = "AU FIL DE LA SÉANCE",
+    [STR_UNIT_SESSION]            = "séance",
+    [STR_UNIT_SESSIONS]           = "séances",
   },
   [LANGUAGE_DE] = {
     [STR_TOO_LONG] = "Einheit zu lang",
@@ -275,6 +279,8 @@ static const char *const s_strings[LANGUAGE_COUNT][STR_COUNT] = {
     [STR_MUSIC_PAUSED]            = "PAUSIERT",
     [STR_MUSIC_NONE]              = "Keine Musik",
     [STR_LABEL_ZONE_TIMELINE]     = "IM VERLAUF",
+    [STR_UNIT_SESSION]            = "Einheit",
+    [STR_UNIT_SESSIONS]           = "Einheiten",
   },
   [LANGUAGE_ES] = {
     [STR_TOO_LONG] = "Sesión demasiado larga",
@@ -361,6 +367,8 @@ static const char *const s_strings[LANGUAGE_COUNT][STR_COUNT] = {
     [STR_MUSIC_PAUSED]            = "EN PAUSA",
     [STR_MUSIC_NONE]              = "Sin música",
     [STR_LABEL_ZONE_TIMELINE]     = "A LO LARGO DE LA SESIÓN",
+    [STR_UNIT_SESSION]            = "sesión",
+    [STR_UNIT_SESSIONS]           = "sesiones",
   },
   [LANGUAGE_IT] = {
     [STR_TOO_LONG] = "Sessione troppo lunga",
@@ -447,6 +455,8 @@ static const char *const s_strings[LANGUAGE_COUNT][STR_COUNT] = {
     [STR_MUSIC_PAUSED]            = "IN PAUSA",
     [STR_MUSIC_NONE]              = "Nessuna musica",
     [STR_LABEL_ZONE_TIMELINE]     = "NEL CORSO DELLA SESSIONE",
+    [STR_UNIT_SESSION]            = "sessione",
+    [STR_UNIT_SESSIONS]           = "sessioni",
   },
   [LANGUAGE_PT] = {
     [STR_TOO_LONG] = "Sessão demasiado longa",
@@ -533,6 +543,8 @@ static const char *const s_strings[LANGUAGE_COUNT][STR_COUNT] = {
     [STR_MUSIC_PAUSED]            = "EM PAUSA",
     [STR_MUSIC_NONE]              = "Sem música",
     [STR_LABEL_ZONE_TIMELINE]     = "AO LONGO DA SESSÃO",
+    [STR_UNIT_SESSION]            = "sessão",
+    [STR_UNIT_SESSIONS]           = "sessões",
   },
 };
 
