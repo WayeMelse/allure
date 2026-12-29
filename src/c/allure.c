@@ -859,6 +859,69 @@ static uint32_t workout_graph_view_start(uint32_t end) {
   return seconds > 0 && end > seconds ? end - seconds : 0;
 }
 
+// Courbe du coeur sur 60 colonnes : les mesures de chaque tranche de temps
+// sont moyennees puis lissees avec leurs voisines. La courbe garde la meme
+// finesse quelle que soit la duree affichee.
+#define HR_CURVE_COLUMNS 60
+enum { HR_COLUMN_EMPTY = 0, HR_COLUMN_VALID, HR_COLUMN_GAP };
+
+static const WorkoutGraphPoint *workout_graph_all_point(int index) {
+  return &s_graph_points[index];
+}
+
+// Renvoie true si la mesure la plus recente de la fenetre est valide.
+static bool hr_curve_build(const WorkoutGraphPoint *(*point_at)(int),
+                           int count, uint32_t start, uint32_t end,
+                           int16_t *bpm_out, uint8_t *state_out) {
+  static uint32_t sums[HR_CURVE_COLUMNS];
+  static uint16_t counts[HR_CURVE_COLUMNS];
+  static int16_t raw[HR_CURVE_COLUMNS];
+  uint32_t duration = end > start ? end - start : 1;
+  bool latest_valid = false;
+
+  memset(sums, 0, sizeof(sums));
+  memset(counts, 0, sizeof(counts));
+  memset(state_out, HR_COLUMN_EMPTY, HR_CURVE_COLUMNS);
+  for (int i = 0; i < count; i++) {
+    const WorkoutGraphPoint *p = point_at(i);
+    if (p->active_seconds < start || p->active_seconds > end) {
+      continue;
+    }
+    int column = (int) ((uint64_t) (p->active_seconds - start) *
+                        (HR_CURVE_COLUMNS - 1) / duration);
+    latest_valid = p->bpm > 0;
+    if (p->bpm > 0) {
+      sums[column] += p->bpm;
+      counts[column]++;
+      state_out[column] = HR_COLUMN_VALID;
+    } else if (state_out[column] == HR_COLUMN_EMPTY) {
+      state_out[column] = HR_COLUMN_GAP;
+    }
+  }
+
+  for (int c = 0; c < HR_CURVE_COLUMNS; c++) {
+    raw[c] = counts[c] > 0 ? (int16_t) (sums[c] / counts[c]) : 0;
+  }
+  for (int c = 0; c < HR_CURVE_COLUMNS; c++) {
+    bpm_out[c] = 0;
+    if (state_out[c] != HR_COLUMN_VALID) {
+      continue;
+    }
+    int total = raw[c] * 2;
+    int weight = 2;
+    if (c > 0 && state_out[c - 1] == HR_COLUMN_VALID) {
+      total += raw[c - 1];
+      weight++;
+    }
+    if (c < HR_CURVE_COLUMNS - 1 && state_out[c + 1] == HR_COLUMN_VALID) {
+      total += raw[c + 1];
+      weight++;
+    }
+    bpm_out[c] = (int16_t) (total / weight);
+  }
+  return latest_valid;
+}
+
 static void workout_graph_reset(void) {
   s_graph_count = 1;
   s_graph_points[0] = (WorkoutGraphPoint) {0, 0, 0};
@@ -1201,19 +1264,21 @@ static void workout_graph_draw(
   int count = workout_graph_view_count();
   int minimum = 80;
   int maximum = 180;
+  static int16_t column_bpm[HR_CURVE_COLUMNS];
+  static uint8_t column_state[HR_CURVE_COLUMNS];
+  bool latest_valid = hr_curve_build(
+      workout_graph_view_point, count, start, end, column_bpm, column_state);
 
   // Echelle Y calculee uniquement a partir de la fenetre visible.
-  for (int i = 0; i < count; i++) {
-    const WorkoutGraphPoint *sample = workout_graph_view_point(i);
-    if (sample->active_seconds < start || sample->active_seconds > end ||
-        sample->bpm == 0) {
+  for (int c = 0; c < HR_CURVE_COLUMNS; c++) {
+    if (column_state[c] != HR_COLUMN_VALID) {
       continue;
     }
-    if (sample->bpm < minimum) {
-      minimum = sample->bpm;
+    if (column_bpm[c] < minimum) {
+      minimum = column_bpm[c];
     }
-    if (sample->bpm > maximum) {
-      maximum = sample->bpm;
+    if (column_bpm[c] > maximum) {
+      maximum = column_bpm[c];
     }
   }
 
@@ -1275,28 +1340,25 @@ static void workout_graph_draw(
 
   bool previous_valid = false;
   bool any_valid = false;
-  bool latest_valid = false;
   GPoint previous = GPoint(0, 0);
   GPoint latest = GPoint(0, 0);
+  (void) duration;
 
   graphics_context_set_stroke_color(ctx, GColorBlack);
   graphics_context_set_stroke_width(ctx, 2);
   graphics_context_set_fill_color(ctx, GColorBlack);
 
-  for (int i = 0; i < count; i++) {
-    const WorkoutGraphPoint *sample = workout_graph_view_point(i);
-    if (sample->active_seconds < start || sample->active_seconds > end) {
+  for (int c = 0; c < HR_CURVE_COLUMNS; c++) {
+    if (column_state[c] == HR_COLUMN_EMPTY) {
       continue;
     }
-    latest_valid = sample->bpm > 0;
-    if (!latest_valid) {
+    if (column_state[c] == HR_COLUMN_GAP) {
       previous_valid = false;
       continue;
     }
 
-    int16_t x = left + (int64_t) (sample->active_seconds - start)
-        * (right - left) / duration;
-    int16_t y = bottom - (sample->bpm - minimum) * height / range;
+    int16_t x = left + c * (right - left) / (HR_CURVE_COLUMNS - 1);
+    int16_t y = bottom - (column_bpm[c] - minimum) * height / range;
     GPoint point = GPoint(x, y);
     if (previous_valid) {
       graphics_draw_line(ctx, previous, point);
@@ -3360,6 +3422,15 @@ static void timeline_layer_update_proc(Layer *layer, GContext *ctx) {
       0,
       GCornerNone);
 
+  // La frise : un trait du depart a la fin, sur lequel passent les reperes.
+  GColor bar_ink = get_text_color_for_background(bar_color);
+  graphics_context_set_stroke_color(ctx, bar_ink);
+  graphics_context_set_stroke_width(ctx, 2);
+  graphics_draw_line(
+      ctx, GPoint(content_width + bar_width / 2, 34),
+      GPoint(content_width + bar_width / 2, bounds.size.h));
+  graphics_context_set_stroke_width(ctx, 1);
+
   uint8_t event_indices[JOURNAL_MAX_EVENTS];
   int event_count = timeline_event_indices(session, event_indices);
   bool has_achievement = achievement >= 0;
@@ -3697,11 +3768,25 @@ static void timeline_layer_update_proc(Layer *layer, GContext *ctx) {
       marker_center_y = title_y + heading_height / 2;
     }
 
+    // Chaque repere sur un disque qui coupe le trait ; les zones dans
+    // leur couleur.
+    GPoint marker_center =
+        GPoint(content_width + bar_width / 2, marker_center_y);
+    GColor disc_color = bar_color;
+    if (marker == TIMELINE_MARKER_ZONE) {
+      const JournalEvent *zone_event =
+          &session->events[event_indices[i - first_event_block]];
+      disc_color = level_colors[zone_event->value];
+    }
+    graphics_context_set_fill_color(ctx, disc_color);
+    graphics_fill_circle(ctx, marker_center, 13);
+    if (marker == TIMELINE_MARKER_ZONE) {
+      graphics_context_set_stroke_color(ctx, bar_ink);
+      graphics_draw_circle(ctx, marker_center, 13);
+    }
     timeline_draw_marker(
-        ctx,
-        GPoint(content_width + bar_width / 2, marker_center_y),
-        marker,
-        get_text_color_for_background(bar_color));
+        ctx, marker_center, marker,
+        get_text_color_for_background(disc_color));
   }
 
   graphics_context_set_fill_color(ctx, bar_color);
@@ -3710,6 +3795,19 @@ static void timeline_layer_update_proc(Layer *layer, GContext *ctx) {
       GRect(0, 0, bounds.size.w, 34),
       0,
       GCornerNone);
+
+  // Position dans la seance : une jauge sous le titre.
+  if (s_timeline_page_count > 1) {
+    const int16_t gauge_x = 6;
+    const int16_t gauge_w = bounds.size.w - 12;
+    int16_t filled = (int16_t) ((s_timeline_selection + 1) * gauge_w /
+                                s_timeline_page_count);
+    graphics_context_set_fill_color(ctx, bar_ink);
+    graphics_fill_rect(ctx, GRect(gauge_x, 29, filled, 3), 1, GCornersAll);
+    graphics_context_set_stroke_color(ctx, bar_ink);
+    graphics_draw_line(ctx, GPoint(gauge_x, 30),
+                       GPoint(gauge_x + gauge_w - 1, 30));
+  }
 
   graphics_context_set_text_color(
       ctx, get_text_color_for_background(bar_color));
@@ -4628,12 +4726,22 @@ static void draw_summary_intensity(GContext *ctx, int16_t y, int level) {
     int16_t x = 6 + i * (segment_width + segment_gap);
 
     if (i < level) {
-      graphics_context_set_fill_color(ctx, s_summary_value_color);
+      // Chaque case prend la couleur de son niveau, du bleu au violet.
+      static const GColor level_colors[5] = {
+        COLOR_LEVEL_1, COLOR_LEVEL_2, COLOR_LEVEL_3, COLOR_LEVEL_4,
+        COLOR_LEVEL_5
+      };
+      graphics_context_set_fill_color(ctx, level_colors[i]);
       graphics_fill_rect(
           ctx,
           GRect(x, segment_y, segment_width, segment_height),
           2,
           GCornersAll);
+      graphics_context_set_stroke_color(ctx, s_summary_value_color);
+      graphics_draw_round_rect(
+          ctx,
+          GRect(x, segment_y, segment_width, segment_height),
+          2);
     } else {
       graphics_context_set_stroke_color(ctx, s_summary_value_color);
       graphics_draw_round_rect(
@@ -4674,31 +4782,185 @@ static int get_effort_score(void) {
   return (hr_score > 0) ? hr_score : rating_score;
 }
 
-static GColor get_effort_color(void) {
-  int score = get_effort_score();
-
-  if (score == 0) {
-    return GColorLightGray;
-  } else if (score < 18) {
-    return COLOR_LEVEL_1;
-  } else if (score < 28) {
-    return COLOR_LEVEL_2;
-  } else if (score < 38) {
-    return COLOR_LEVEL_3;
-  } else if (score < 46) {
-    return COLOR_LEVEL_4;
-  }
-
-  return COLOR_LEVEL_5;
+// Petite horloge pour la case de duree du bilan.
+static void draw_summary_clock_icon(GContext *ctx, GPoint c) {
+  graphics_context_set_stroke_color(ctx, GColorBlack);
+  graphics_context_set_stroke_width(ctx, 2);
+  graphics_draw_circle(ctx, c, 8);
+  graphics_draw_line(ctx, c, GPoint(c.x, c.y - 5));
+  graphics_draw_line(ctx, c, GPoint(c.x + 4, c.y));
+  graphics_context_set_stroke_width(ctx, 1);
 }
 
+// Case du bilan : icone, valeur en grand, unite en petit.
+static void draw_summary_tile(GContext *ctx, GRect r, int icon,
+                              const char *value, const char *unit) {
+  graphics_context_set_stroke_color(ctx, GColorBlack);
+  graphics_draw_round_rect(ctx, r, 6);
+
+  GPoint icon_center = GPoint(r.origin.x + 14, r.origin.y + r.size.h / 2);
+  if (icon < 0) {
+    draw_summary_clock_icon(ctx, icon_center);
+  } else {
+    timeline_draw_marker(ctx, icon_center, (TimelineMarker) icon,
+                         GColorBlack);
+  }
+
+  GFont value_font = fonts_get_system_font(FONT_KEY_GOTHIC_28_BOLD);
+  GFont unit_font = fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD);
+  int16_t text_x = r.origin.x + 27;
+  int16_t text_w = r.size.w - 29;
+  GSize value_size = graphics_text_layout_get_content_size(
+      value, value_font, GRect(0, 0, 200, 34),
+      GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft);
+  GSize unit_size = graphics_text_layout_get_content_size(
+      unit, unit_font, GRect(0, 0, 100, 20),
+      GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft);
+  if (value_size.w + 2 + unit_size.w > text_w) {
+    value_font = fonts_get_system_font(FONT_KEY_GOTHIC_24_BOLD);
+    value_size = graphics_text_layout_get_content_size(
+        value, value_font, GRect(0, 0, 200, 34),
+        GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft);
+  }
+
+  graphics_context_set_text_color(ctx, GColorBlack);
+  graphics_draw_text(ctx, value, value_font,
+      GRect(text_x, r.origin.y + 1, value_size.w + 2, 34),
+      GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft, NULL);
+  if (unit[0] != '\0') {
+    graphics_draw_text(ctx, unit, unit_font,
+        GRect(text_x + value_size.w + 2, r.origin.y + 17,
+              text_w - value_size.w - 2, 18),
+        GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft, NULL);
+  }
+}
+
+// Barre du temps passe dans chaque zone, aux couleurs des zones.
+static int16_t draw_summary_zone_bar(GContext *ctx, int16_t y) {
+  static const GColor colors[JOURNAL_ZONE_COUNT] = {
+    COLOR_LEVEL_1, COLOR_LEVEL_2, COLOR_LEVEL_3, COLOR_LEVEL_4, COLOR_LEVEL_5
+  };
+  uint32_t total = 0;
+  for (int i = 0; i < JOURNAL_ZONE_COUNT; i++) {
+    total += s_zone_totals_seconds[i];
+  }
+  if (total == 0) {
+    return y;
+  }
+
+  graphics_context_set_text_color(ctx, s_summary_label_color);
+  graphics_draw_text(ctx, tr(STR_LABEL_ZONE_HISTORY),
+      fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD),
+      GRect(6, y, 188, 22),
+      GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft, NULL);
+
+  const int16_t bar_x = 6;
+  const int16_t bar_w = 188;
+  const int16_t bar_y = y + 24;
+  const int16_t bar_h = 18;
+
+  int16_t x = bar_x;
+  uint32_t cumulated = 0;
+  for (int i = 0; i < JOURNAL_ZONE_COUNT; i++) {
+    if (s_zone_totals_seconds[i] == 0) {
+      continue;
+    }
+    cumulated += s_zone_totals_seconds[i];
+    int16_t next_x = bar_x + (int16_t) ((uint64_t) cumulated * bar_w / total);
+    graphics_context_set_fill_color(ctx, colors[i]);
+    graphics_fill_rect(ctx, GRect(x, bar_y, next_x - x, bar_h), 0,
+                       GCornerNone);
+    x = next_x;
+  }
+  graphics_context_set_stroke_color(ctx, GColorBlack);
+  graphics_draw_rect(ctx, GRect(bar_x, bar_y, bar_w, bar_h));
+  return bar_y + bar_h + 10;
+}
+
+// Courbe du coeur de toute la seance, sur 60 colonnes.
+static int16_t draw_summary_heart_curve(GContext *ctx, int16_t y) {
+  static int16_t smooth[HR_CURVE_COLUMNS];
+  static uint8_t state[HR_CURVE_COLUMNS];
+  uint32_t last_seconds = 0;
+  for (int i = 0; i < s_graph_count; i++) {
+    if (s_graph_points[i].bpm > 0 &&
+        s_graph_points[i].active_seconds > last_seconds) {
+      last_seconds = s_graph_points[i].active_seconds;
+    }
+  }
+  if (last_seconds == 0) {
+    return y;
+  }
+  hr_curve_build(workout_graph_all_point, s_graph_count, 0, last_seconds,
+                 smooth, state);
+
+  int lowest = 0;
+  int highest = 0;
+  for (int c = 0; c < HR_CURVE_COLUMNS; c++) {
+    if (state[c] != HR_COLUMN_VALID) {
+      continue;
+    }
+    if (lowest == 0 || smooth[c] < lowest) lowest = smooth[c];
+    if (smooth[c] > highest) highest = smooth[c];
+  }
+  lowest -= 5;
+  highest += 5;
+
+  char label[48];
+  snprintf(label, sizeof(label), "%s (bpm)", tr(STR_LABEL_HEART_RATE));
+  graphics_context_set_text_color(ctx, s_summary_label_color);
+  graphics_draw_text(ctx, label,
+      fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD),
+      GRect(6, y, 188, 22),
+      GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft, NULL);
+
+  GRect area = GRect(6, y + 24, 188, 60);
+  graphics_context_set_stroke_color(ctx, GColorBlack);
+  graphics_draw_round_rect(ctx, area, 6);
+
+  const int16_t left = area.origin.x + 4;
+  const int16_t width = area.size.w - 8;
+  const int16_t top = area.origin.y + 4;
+  const int16_t height = area.size.h - 8;
+  graphics_context_set_stroke_width(ctx, 2);
+  bool has_previous = false;
+  GPoint previous = GPoint(0, 0);
+  for (int c = 0; c < HR_CURVE_COLUMNS; c++) {
+    if (state[c] == HR_COLUMN_EMPTY) {
+      continue;
+    }
+    if (state[c] == HR_COLUMN_GAP) {
+      has_previous = false;
+      continue;
+    }
+    int bpm = smooth[c];
+    GPoint point = GPoint(
+        left + c * width / (HR_CURVE_COLUMNS - 1),
+        top + height - (bpm - lowest) * height / (highest - lowest));
+    if (has_previous) {
+      graphics_draw_line(ctx, previous, point);
+    }
+    previous = point;
+    has_previous = true;
+  }
+  graphics_context_set_stroke_width(ctx, 1);
+  return area.origin.y + area.size.h + 10;
+}
+
+#define BADGE_DX0 1
+#define BADGE_DY0 0
+#define BADGE_DX1 1
+#define BADGE_DY1 1
+#define BADGE_DX2 2
+#define BADGE_DY2 3
 static void summary_layer_update_proc(Layer *layer, GContext *ctx) {
   GRect bounds = layer_get_bounds(layer);
   bool too_long = !session_duration_supported();
 
+  // Fond blanc : la couleur de l'intensite reste sur sa graduation.
   GColor background = (s_elapsed_seconds < MINIMUM_SESSION_SECONDS || too_long)
       ? ACCENT_YELLOW
-      : get_effort_color();
+      : GColorWhite;
   s_summary_label_color = get_label_color_for_background(background);
   s_summary_value_color = get_text_color_for_background(background);
   graphics_context_set_fill_color(ctx, background);
@@ -4765,7 +5027,12 @@ static void summary_layer_update_proc(Layer *layer, GContext *ctx) {
   char bpm_max_text[24];
   char calories_text[16];
 
-  snprintf(duration_text, sizeof(duration_text), "%02d:%02d", minutes, seconds);
+  if (minutes >= 60) {
+    snprintf(duration_text, sizeof(duration_text), "%d:%02d:%02d",
+             minutes / 60, minutes % 60, seconds);
+  } else {
+    snprintf(duration_text, sizeof(duration_text), "%02d:%02d", minutes, seconds);
+  }
   snprintf(steps_text, sizeof(steps_text), "%d", s_current_steps);
   snprintf(
       distance_text,
@@ -4835,26 +5102,39 @@ static void summary_layer_update_proc(Layer *layer, GContext *ctx) {
       GRect(0, 0, 400, 50),
       GTextOverflowModeTrailingEllipsis,
       GTextAlignmentLeft);
-  if (title_size.w > bounds.size.w - 12) {
+  // A droite du titre : l'icone de l'activite, dans sa couleur, sur un
+  // disque blanc pour rester visible quel que soit le fond.
+  const int16_t title_width = bounds.size.w - 72;
+  if (title_size.w > title_width) {
     title_font = fonts_get_system_font(FONT_KEY_GOTHIC_28_BOLD);
   }
+
+  // Decalage de chaque icone pour la centrer dans son cercle.
+  static const int8_t badge_dx[ACTIVITY_COUNT] = {BADGE_DX0, BADGE_DX1, BADGE_DX2};
+  static const int8_t badge_dy[ACTIVITY_COUNT] = {BADGE_DY0, BADGE_DY1, BADGE_DY2};
+  GPoint badge = GPoint(bounds.size.w - 34, scroll_frame.origin.y + 36);
+  // Le cercle prend la couleur de l'intensite, l'icone celle de l'activite.
+  static const GColor ring_colors[5] = {
+    COLOR_LEVEL_1, COLOR_LEVEL_2, COLOR_LEVEL_3, COLOR_LEVEL_4, COLOR_LEVEL_5
+  };
+  int ring_level = (int) s_journal.level;
+  graphics_context_set_stroke_color(
+      ctx, (ring_level >= 1 && ring_level <= 5)
+               ? ring_colors[ring_level - 1] : GColorLightGray);
+  graphics_context_set_stroke_width(ctx, 4);
+  graphics_draw_circle(ctx, badge, 29);
+  graphics_context_set_stroke_width(ctx, 1);
+  draw_activity_emoji(ctx, s_selected_activity,
+      GRect(badge.x - 30 + badge_dx[s_selected_activity],
+            badge.y - 26 + badge_dy[s_selected_activity], 60, 50),
+      activity_color(s_selected_activity));
 
   graphics_context_set_text_color(ctx, s_summary_value_color);
   graphics_draw_text(
       ctx,
       title,
       title_font,
-      GRect(6, scroll_frame.origin.y + 4, bounds.size.w - 12, 44),
-      GTextOverflowModeTrailingEllipsis,
-      GTextAlignmentLeft,
-      NULL);
-
-  graphics_context_set_text_color(ctx, s_summary_label_color);
-  graphics_draw_text(
-      ctx,
-      tr(STR_SESSION_DONE),
-      fonts_get_system_font(FONT_KEY_GOTHIC_24_BOLD),
-      GRect(6, scroll_frame.origin.y + 46, bounds.size.w - 12, 28),
+      GRect(6, scroll_frame.origin.y + 4, title_width, 44),
       GTextOverflowModeTrailingEllipsis,
       GTextAlignmentLeft,
       NULL);
@@ -4866,9 +5146,46 @@ static void summary_layer_update_proc(Layer *layer, GContext *ctx) {
   const char *bpm_avg_unit = (average_bpm > 0) ? "bpm" : "";
   const char *bpm_max_unit = (s_bpm_max > 0) ? "bpm" : "";
 
-  int16_t y = scroll_frame.origin.y + 84;
+  // Sans sous-titre, le bilan commence juste sous l'icone.
+  int16_t y = scroll_frame.origin.y + 74;
   int16_t step = 72;
   int achievement = journal_top_achievement(s_journal.achievements);
+
+  // Bilan d'un coup d'oeil : quatre cases, le temps par zone, la courbe.
+  {
+    char avg_text[24];
+    char max_text[24];
+    char tile_calories[8];
+    snprintf(avg_text, sizeof(avg_text), "%s",
+             average_bpm > 0 ? bpm_avg_text : "--");
+    snprintf(max_text, sizeof(max_text), "%s",
+             s_bpm_max > 0 ? bpm_max_text : "--");
+    snprintf(tile_calories, sizeof(tile_calories), "%d", calories);
+    const int16_t tile_w = 91;
+    const int16_t tile_h = 38;
+    draw_summary_tile(ctx, GRect(6, y, tile_w, tile_h), -1,
+                      duration_text, "");
+    if (s_selected_activity == ACTIVITY_TRAINING) {
+      draw_summary_tile(ctx, GRect(103, y, tile_w, tile_h),
+                        TIMELINE_MARKER_ZONE, max_text, "max");
+    } else {
+      draw_summary_tile(ctx, GRect(103, y, tile_w, tile_h),
+                        TIMELINE_MARKER_DISTANCE, distance_text,
+                        get_distance_unit());
+    }
+    draw_summary_tile(ctx, GRect(6, y + tile_h + 6, tile_w, tile_h),
+                      TIMELINE_MARKER_ZONE, avg_text, "bpm");
+    draw_summary_tile(ctx, GRect(103, y + tile_h + 6, tile_w, tile_h),
+                      TIMELINE_MARKER_CALORIES, tile_calories, "kcal");
+    y += 2 * tile_h + 6 + 12;
+
+    y = draw_summary_zone_bar(ctx, y);
+    y = draw_summary_heart_curve(ctx, y);
+
+    graphics_context_set_stroke_color(ctx, s_summary_value_color);
+    graphics_draw_line(ctx, GPoint(6, y - 4), GPoint(194, y - 4));
+    y += 4;
+  }
 
   if (achievement >= 0) {
     draw_summary_line(
