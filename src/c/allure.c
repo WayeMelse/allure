@@ -470,6 +470,39 @@ static void draw_check_icon(GContext *ctx, int16_t x, int16_t y, GColor color) {
 }
 
 // Emojis en UTF-8 : marche U+1F6B6, course U+1F3C3, coeur U+2665.
+// Couleur de chaque activite, dans le menu et le journal.
+static GColor activity_color(int activity) {
+  switch (activity) {
+    case ACTIVITY_WALK: return GColorIslamicGreen;
+    case ACTIVITY_RUN: return GColorOrange;
+    case ACTIVITY_TRAINING: return GColorRed;
+    default: return GColorDukeBlue;
+  }
+}
+
+// Coeur barre : capteur cardiaque indisponible. Environ 36 x 34 px.
+static void draw_heart_off_icon(GContext *ctx, GPoint c) {
+  graphics_context_set_fill_color(ctx, GColorLightGray);
+  graphics_fill_circle(ctx, GPoint(c.x - 8, c.y - 6), 9);
+  graphics_fill_circle(ctx, GPoint(c.x + 8, c.y - 6), 9);
+  GPoint points[] = {
+    {c.x - 17, c.y - 4}, {c.x + 17, c.y - 4}, {c.x, c.y + 15}
+  };
+  GPathInfo info = { .num_points = 3, .points = points };
+  GPath *path = gpath_create(&info);
+  if (path) {
+    gpath_draw_filled(ctx, path);
+    gpath_destroy(path);
+  }
+  graphics_context_set_stroke_color(ctx, GColorWhite);
+  graphics_context_set_stroke_width(ctx, 7);
+  graphics_draw_line(ctx, GPoint(c.x - 15, c.y + 13), GPoint(c.x + 15, c.y - 17));
+  graphics_context_set_stroke_color(ctx, GColorBlack);
+  graphics_context_set_stroke_width(ctx, 3);
+  graphics_draw_line(ctx, GPoint(c.x - 15, c.y + 13), GPoint(c.x + 15, c.y - 17));
+  graphics_context_set_stroke_width(ctx, 1);
+}
+
 static void draw_activity_emoji(GContext *ctx, Activity activity,
                                 GRect frame, GColor color) {
   const char *emoji;
@@ -506,7 +539,7 @@ static void menu_layer_update_proc(Layer *layer, GContext *ctx) {
     bool selected = (i == s_menu_selection);
 
     if (selected) {
-      graphics_context_set_fill_color(ctx, ACCENT_YELLOW);
+      graphics_context_set_fill_color(ctx, GColorBlack);
       graphics_fill_rect(
           ctx,
           GRect(0, row_y, bounds.size.w, row_height),
@@ -514,21 +547,26 @@ static void menu_layer_update_proc(Layer *layer, GContext *ctx) {
           GCornerNone);
     }
 
-    GColor icon_color = selected ? GColorBlack : GColorDarkGray;
+    GColor icon_color = activity_color(i);
+    // Sur le fond noir de la selection, le bleu fonce du journal s'eclaircit.
+    if (selected && i >= ACTIVITY_COUNT) {
+      icon_color = GColorVividCerulean;
+    }
+    GColor text_color = selected ? GColorWhite : GColorBlack;
 
     if (i < ACTIVITY_COUNT) {
       draw_activity_emoji(
           ctx,
           (Activity) i,
-          GRect(8, row_y + 3, 60, 50),
+          GRect(8, row_y, 60, 50),
           icon_color);
 
-      graphics_context_set_text_color(ctx, GColorBlack);
+      graphics_context_set_text_color(ctx, text_color);
       graphics_draw_text(
           ctx,
           tr(STR_ACTIVITY_WALK + (i)),
           fonts_get_system_font(FONT_KEY_GOTHIC_24_BOLD),
-          GRect(76, row_y + 14, bounds.size.w - 82, 32),
+          GRect(76, row_y + 10, bounds.size.w - 82, 32),
           GTextOverflowModeTrailingEllipsis,
           GTextAlignmentLeft,
           NULL);
@@ -538,17 +576,17 @@ static void menu_layer_update_proc(Layer *layer, GContext *ctx) {
           ctx,
           "\xF0\x9F\x93\x96",
           s_emoji_font,
-          GRect(8, row_y + 3, 60, 50),
+          GRect(8, row_y, 60, 50),
           GTextOverflowModeTrailingEllipsis,
           GTextAlignmentCenter,
           NULL);
 
-      graphics_context_set_text_color(ctx, GColorBlack);
+      graphics_context_set_text_color(ctx, text_color);
       graphics_draw_text(
           ctx,
           "Journal",
           fonts_get_system_font(FONT_KEY_GOTHIC_24_BOLD),
-          GRect(76, row_y + 14, bounds.size.w - 82, 32),
+          GRect(76, row_y + 10, bounds.size.w - 82, 32),
           GTextOverflowModeTrailingEllipsis,
           GTextAlignmentLeft,
           NULL);
@@ -1065,10 +1103,14 @@ static void workout_zone_history_draw(
     count = ZONE_HISTORY_CAPACITY;
   }
   if (count <= 0) {
-    graphics_draw_text(
-        ctx, tr(STR_SENSOR_UNAVAILABLE), font,
-        GRect(6, top + 38, content_width - 12, 54),
-        GTextOverflowModeWordWrap, GTextAlignmentCenter, NULL);
+    if (!s_heart_rate_available) {
+      draw_heart_off_icon(ctx, GPoint(content_width / 2, top + 60));
+    } else {
+      graphics_draw_text(
+          ctx, "--", fonts_get_system_font(FONT_KEY_GOTHIC_24_BOLD),
+          GRect(6, top + 44, content_width - 12, 32),
+          GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
+    }
     return;
   }
 
@@ -1190,6 +1232,30 @@ static void workout_graph_draw(
   const int16_t height = bottom - graph_top;
   const int range = maximum - minimum;
 
+  // Zones de FC en fond, en couleurs pales.
+  static const GColor zone_backgrounds[5] = {
+    GColorCeleste, GColorMintGreen, GColorPastelYellow, GColorRajah,
+    GColorRichBrilliantLavender
+  };
+  int max_bpm = get_max_heart_rate();
+  int zone_low = minimum;
+  for (int zone = 0; zone < 5; zone++) {
+    int zone_high = zone < 4 ? get_zone_upper_limit_bpm(zone, max_bpm)
+                             : maximum;
+    if (zone_high > maximum) {
+      zone_high = maximum;
+    }
+    if (zone_high > zone_low) {
+      int16_t y_top = bottom - (zone_high - minimum) * height / range;
+      int16_t y_bottom = bottom - (zone_low - minimum) * height / range;
+      graphics_context_set_fill_color(ctx, zone_backgrounds[zone]);
+      graphics_fill_rect(ctx, GRect(left, y_top, right - left,
+                                    y_bottom - y_top + 1),
+                         0, GCornerNone);
+      zone_low = zone_high;
+    }
+  }
+
   graphics_context_set_stroke_width(ctx, 1);
   graphics_context_set_stroke_color(ctx, GColorLightGray);
   graphics_draw_line(ctx, GPoint(left, graph_top), GPoint(right, graph_top));
@@ -1245,7 +1311,9 @@ static void workout_graph_draw(
   if (latest_valid) {
     graphics_fill_circle(ctx, latest, 2);
   }
-  if (!any_valid) {
+  if (!any_valid && !s_heart_rate_available) {
+    draw_heart_off_icon(ctx, GPoint((left + right) / 2, graph_top + height / 2));
+  } else if (!any_valid) {
     graphics_context_set_text_color(ctx, GColorBlack);
     graphics_draw_text(
         ctx, "--", fonts_get_system_font(FONT_KEY_GOTHIC_24_BOLD),
@@ -1488,6 +1556,22 @@ static void workout_layer_update_proc(Layer *layer, GContext *ctx) {
       0,
       GCornerNone);
 
+  // Pause ou suspension : bandeau raye, visible d'un coup d'oeil. Les
+  // rayures prennent l'oppose de la couleur de l'heure ; la barre laterale,
+  // dessinee ensuite, couvre ce qui depasse.
+  if (s_is_paused || s_auto_suspended) {
+    GColor clock_color = get_text_color_for_background(heart_rate_color);
+    graphics_context_set_stroke_color(
+        ctx, gcolor_equal(clock_color, GColorBlack) ? GColorWhite
+                                                    : GColorBlack);
+    graphics_context_set_stroke_width(ctx, 3);
+    for (int16_t x = -half_height; x < content_width; x += 14) {
+      graphics_draw_line(ctx, GPoint(x, half_height - 1),
+                         GPoint(x + half_height, 0));
+    }
+    graphics_context_set_stroke_width(ctx, 1);
+  }
+
   graphics_context_set_fill_color(ctx, GColorBlack);
   graphics_fill_rect(
       ctx,
@@ -1558,15 +1642,7 @@ static void workout_layer_update_proc(Layer *layer, GContext *ctx) {
     if (heart_rate_unavailable) {
       // Cas particulier : message texte au lieu d'une valeur numerique,
       // pas d'unite a afficher a cote.
-      graphics_context_set_text_color(ctx, GColorBlack);
-      graphics_draw_text(
-          ctx,
-          s_metric_value_text,
-          fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD),
-          GRect(0, half_height + 25, content_width, 55),
-          GTextOverflowModeWordWrap,
-          GTextAlignmentCenter,
-          NULL);
+      draw_heart_off_icon(ctx, GPoint(content_width / 2, half_height + 44));
     } else if (has_unit) {
       // Valeur en grand + unite en petit, cote a cote sur la meme ligne,
       // pour eviter tout retour a la ligne qui chevaucherait le libelle.
@@ -2447,6 +2523,13 @@ static void journal_layer_update_proc(Layer *layer, GContext *ctx) {
           ctx, GRect(4, row_y, bounds.size.w - 8, row_height - 1),
           4, GCornersAll);
     }
+
+    // Couleur de l'activite, sur chaque ligne.
+    graphics_context_set_fill_color(
+        ctx, activity_color(s_journal_list[i].activity));
+    graphics_fill_rect(
+        ctx, GRect(6, row_y + 6, 3, (selected ? row_height : 32) - 13),
+        1, GCornersAll);
 
     graphics_context_set_text_color(ctx, GColorBlack);
     draw_text_small_min(
