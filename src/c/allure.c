@@ -2055,9 +2055,22 @@ static bool auto_pause_tick(void) {
     // La FC reste lue pendant la suspension, pour la reprise.
     refresh_heart_rate_if_needed();
   }
-  int bpm = s_heart_rate_available ? s_current_bpm : 0;
+  AutoPauseInput input = {
+    .motion_mg = motion,
+    .bpm = s_heart_rate_available ? s_current_bpm : 0,
+    .zone = s_heart_rate_available ? s_heart_rate_zone
+                                   : AUTOPAUSE_ZONE_UNKNOWN,
+    .steps = AUTOPAUSE_STEPS_UNKNOWN,
+  };
 
-  switch (autopause_tick(&s_auto_pause, motion, bpm)) {
+  // Marche et course : l'arret se voit aux pas ; entrainement : au coeur.
+  AutoPauseMode mode = s_selected_activity == ACTIVITY_TRAINING
+      ? AUTOPAUSE_MODE_HEART : AUTOPAUSE_MODE_STEPS;
+  if (mode == AUTOPAUSE_MODE_STEPS && !s_auto_suspended) {
+    input.steps = (int) health_service_sum_today(HealthMetricStepCount);
+  }
+
+  switch (autopause_tick(&s_auto_pause, mode, &input)) {
     case AUTOPAUSE_SUSPEND:
       s_auto_suspended = true;
       measures_freeze();

@@ -4,6 +4,7 @@
 
 void autopause_reset(AutoPause *a) {
   memset(a, 0, sizeof(*a));
+  a->last_steps = AUTOPAUSE_STEPS_UNKNOWN;
 }
 
 static int axis_deviation(const int16_t *v, int count) {
@@ -30,12 +31,6 @@ int autopause_motion_mg(const int16_t *x, const int16_t *y, const int16_t *z,
       axis_deviation(z, count);
 }
 
-static void still_reset(AutoPause *a) {
-  a->still_seconds = 0;
-  a->history_count = 0;
-  a->history_next = 0;
-}
-
 // La mesure brute du capteur est bruitee : moyenne glissante sur ~4 s.
 static int smooth_bpm(AutoPause *a, int bpm) {
   if (bpm <= 0 || bpm > 255) {
@@ -49,42 +44,7 @@ static int smooth_bpm(AutoPause *a, int bpm) {
   return (a->smooth_x16 + 8) / 16;
 }
 
-static AutoPauseEvent tick_active(AutoPause *a, int motion_mg, int bpm) {
-  // Un geste isole ne remet pas l'immobilite a zero, un vrai mouvement si.
-  if (a->move_seconds >= AUTOPAUSE_MOVE_SECONDS) {
-    still_reset(a);
-    return AUTOPAUSE_NONE;
-  }
-
-  if (motion_mg >= 0 && motion_mg < AUTOPAUSE_MOTION_MG) {
-    a->still_seconds++;
-  }
-
-  if (bpm == 0) {
-    return AUTOPAUSE_NONE;
-  }
-
-  a->history[a->history_next] = (uint8_t) bpm;
-  a->history_next = (a->history_next + 1) % AUTOPAUSE_WINDOW_SECONDS;
-  if (a->history_count < AUTOPAUSE_WINDOW_SECONDS) {
-    a->history_count++;
-  }
-
-  if (a->still_seconds < AUTOPAUSE_STILL_SECONDS) {
-    return AUTOPAUSE_NONE;
-  }
-
-  int highest = 0;
-  for (int i = 0; i < a->history_count; i++) {
-    if (a->history[i] > highest) {
-      highest = a->history[i];
-    }
-  }
-
-  if (highest - bpm < AUTOPAUSE_DROP_BPM) {
-    return AUTOPAUSE_NONE;
-  }
-
+static AutoPauseEvent suspend(AutoPause *a, int bpm) {
   a->suspended = true;
   a->low_bpm = bpm;
   a->rise_seconds = 0;
@@ -92,9 +52,92 @@ static AutoPauseEvent tick_active(AutoPause *a, int motion_mg, int bpm) {
   return AUTOPAUSE_SUSPEND;
 }
 
+static bool is_calm(int motion_mg) {
+  return motion_mg >= 0 && motion_mg < AUTOPAUSE_MOTION_MG;
+}
+
+// Marche et course : plus aucun pas et le poignet calme. Le compteur de pas
+// de la montre se met a jour par paquets ; le poignet, lui, bouge des qu'on
+// marche.
+static AutoPauseEvent tick_steps(AutoPause *a, const AutoPauseInput *in,
+                                 int bpm) {
+  if (in->steps >= 0) {
+    if (a->last_steps >= 0 && in->steps > a->last_steps) {
+      a->no_step_seconds = 0;
+    }
+    a->last_steps = in->steps;
+  }
+
+  if (a->move_seconds >= AUTOPAUSE_MOVE_SECONDS) {
+    a->no_step_seconds = 0;
+    return AUTOPAUSE_NONE;
+  }
+
+  if (is_calm(in->motion_mg)) {
+    a->no_step_seconds++;
+  }
+
+  if (a->no_step_seconds < AUTOPAUSE_NO_STEP_SECONDS) {
+    return AUTOPAUSE_NONE;
+  }
+  return suspend(a, bpm);
+}
+
+static int highest_recent_bpm(const AutoPause *a) {
+  int highest = 0;
+  for (int i = 0; i < a->history_count; i++) {
+    if (a->history[i] > highest) {
+      highest = a->history[i];
+    }
+  }
+  return highest;
+}
+
+// Entrainement : coeur qui baisse vite, poignet calme ; ou coeur qui reste
+// en zone bleue alors qu'on en etait sorti (pas pendant l'echauffement).
+static AutoPauseEvent tick_heart(AutoPause *a, const AutoPauseInput *in,
+                                 int bpm) {
+  bool moving = a->move_seconds >= AUTOPAUSE_MOVE_SECONDS;
+
+  // Un geste isole ne remet pas l'immobilite a zero, un vrai mouvement si.
+  if (moving) {
+    a->still_seconds = 0;
+  } else if (is_calm(in->motion_mg)) {
+    a->still_seconds++;
+  }
+
+  if (in->zone > 0) {
+    a->left_blue = true;
+    a->blue_seconds = 0;
+  } else if (in->zone == 0 && a->left_blue) {
+    a->blue_seconds++;
+  }
+
+  if (bpm > 0) {
+    a->history[a->history_next] = (uint8_t) bpm;
+    a->history_next = (a->history_next + 1) % AUTOPAUSE_WINDOW_SECONDS;
+    if (a->history_count < AUTOPAUSE_WINDOW_SECONDS) {
+      a->history_count++;
+    }
+  }
+
+  if (a->blue_seconds >= AUTOPAUSE_BLUE_SECONDS) {
+    return suspend(a, bpm);
+  }
+
+  if (moving || bpm == 0 || a->still_seconds < AUTOPAUSE_STILL_SECONDS) {
+    return AUTOPAUSE_NONE;
+  }
+
+  if (highest_recent_bpm(a) - bpm < AUTOPAUSE_DROP_BPM) {
+    return AUTOPAUSE_NONE;
+  }
+  return suspend(a, bpm);
+}
+
 static AutoPauseEvent tick_suspended(AutoPause *a, int bpm) {
   if (bpm > 0) {
-    if (bpm < a->low_bpm) {
+    if (a->low_bpm == 0 || bpm < a->low_bpm) {
       a->low_bpm = bpm;
     }
     a->rise_seconds =
@@ -106,20 +149,27 @@ static AutoPauseEvent tick_suspended(AutoPause *a, int bpm) {
     return AUTOPAUSE_NONE;
   }
 
+  // Tout recommence, sauf le souvenir d'etre sorti de la zone bleue.
+  bool left_blue = a->left_blue;
   autopause_reset(a);
+  a->left_blue = left_blue;
   return AUTOPAUSE_RESUME;
 }
 
-AutoPauseEvent autopause_tick(AutoPause *a, int motion_mg, int bpm) {
-  int smooth = smooth_bpm(a, bpm);
+AutoPauseEvent autopause_tick(AutoPause *a, AutoPauseMode mode,
+                              const AutoPauseInput *in) {
+  int smooth = smooth_bpm(a, in->bpm);
 
   // Mesure inconnue : ni mouvement, ni immobilite.
-  if (motion_mg >= AUTOPAUSE_MOTION_MG) {
+  if (in->motion_mg >= AUTOPAUSE_MOTION_MG) {
     a->move_seconds++;
-  } else if (motion_mg >= 0) {
+  } else if (in->motion_mg >= 0) {
     a->move_seconds = 0;
   }
 
-  return a->suspended ? tick_suspended(a, smooth)
-                      : tick_active(a, motion_mg, smooth);
+  if (a->suspended) {
+    return tick_suspended(a, smooth);
+  }
+  return mode == AUTOPAUSE_MODE_STEPS ? tick_steps(a, in, smooth)
+                                      : tick_heart(a, in, smooth);
 }
