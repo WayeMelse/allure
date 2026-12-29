@@ -102,6 +102,7 @@ static const char *const s_strings[LANGUAGE_COUNT][STR_COUNT] = {
     [STR_LABEL_MUSIC]             = "MUSIC",
     [STR_MUSIC_PAUSED]            = "PAUSED",
     [STR_MUSIC_NONE]              = "No music",
+    [STR_LABEL_ZONE_TIMELINE]     = "OVER TIME",
   },
   [LANGUAGE_FR] = {
     [STR_TOO_LONG] = "Durée trop longue",
@@ -187,6 +188,7 @@ static const char *const s_strings[LANGUAGE_COUNT][STR_COUNT] = {
     [STR_LABEL_MUSIC]             = "MUSIQUE",
     [STR_MUSIC_PAUSED]            = "EN PAUSE",
     [STR_MUSIC_NONE]              = "Aucune musique",
+    [STR_LABEL_ZONE_TIMELINE]     = "AU FIL DE LA SÉANCE",
   },
   [LANGUAGE_DE] = {
     [STR_TOO_LONG] = "Einheit zu lang",
@@ -272,6 +274,7 @@ static const char *const s_strings[LANGUAGE_COUNT][STR_COUNT] = {
     [STR_LABEL_MUSIC]             = "MUSIK",
     [STR_MUSIC_PAUSED]            = "PAUSIERT",
     [STR_MUSIC_NONE]              = "Keine Musik",
+    [STR_LABEL_ZONE_TIMELINE]     = "IM VERLAUF",
   },
   [LANGUAGE_ES] = {
     [STR_TOO_LONG] = "Sesión demasiado larga",
@@ -357,6 +360,7 @@ static const char *const s_strings[LANGUAGE_COUNT][STR_COUNT] = {
     [STR_LABEL_MUSIC]             = "MÚSICA",
     [STR_MUSIC_PAUSED]            = "EN PAUSA",
     [STR_MUSIC_NONE]              = "Sin música",
+    [STR_LABEL_ZONE_TIMELINE]     = "A LO LARGO DE LA SESIÓN",
   },
   [LANGUAGE_IT] = {
     [STR_TOO_LONG] = "Sessione troppo lunga",
@@ -442,6 +446,7 @@ static const char *const s_strings[LANGUAGE_COUNT][STR_COUNT] = {
     [STR_LABEL_MUSIC]             = "MUSICA",
     [STR_MUSIC_PAUSED]            = "IN PAUSA",
     [STR_MUSIC_NONE]              = "Nessuna musica",
+    [STR_LABEL_ZONE_TIMELINE]     = "NEL CORSO DELLA SESSIONE",
   },
   [LANGUAGE_PT] = {
     [STR_TOO_LONG] = "Sessão demasiado longa",
@@ -527,6 +532,7 @@ static const char *const s_strings[LANGUAGE_COUNT][STR_COUNT] = {
     [STR_LABEL_MUSIC]             = "MÚSICA",
     [STR_MUSIC_PAUSED]            = "EM PAUSA",
     [STR_MUSIC_NONE]              = "Sem música",
+    [STR_LABEL_ZONE_TIMELINE]     = "AO LONGO DA SESSÃO",
   },
 };
 

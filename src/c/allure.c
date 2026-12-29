@@ -2914,13 +2914,18 @@ static void draw_detail_intensity(GContext *ctx, int16_t y, int level) {
   for (int i = 0; i < 5; i++) {
     int16_t x = 6 + i * (segment_width + segment_gap);
 
-    graphics_context_set_fill_color(
-        ctx, (i < level) ? segment_colors[i] : GColorLightGray);
-    graphics_fill_rect(
-        ctx,
-        GRect(x, segment_y, segment_width, segment_height),
-        2,
-        GCornersAll);
+    // Comme le resume : cases pleines en couleur, cases vides en contour.
+    if (i < level) {
+      graphics_context_set_fill_color(ctx, segment_colors[i]);
+      graphics_fill_rect(
+          ctx,
+          GRect(x, segment_y, segment_width, segment_height),
+          2,
+          GCornersAll);
+    }
+    graphics_context_set_stroke_color(ctx, GColorBlack);
+    graphics_draw_round_rect(
+        ctx, GRect(x, segment_y, segment_width, segment_height), 2);
   }
 
   graphics_context_set_text_color(ctx, GColorBlack);
@@ -3921,6 +3926,44 @@ static void timeline_window_unload(Window *window) {
   s_timeline_layer = NULL;
 }
 
+#define BADGE_DX0 1
+#define BADGE_DY0 0
+#define BADGE_DX1 1
+#define BADGE_DY1 1
+#define BADGE_DX2 2
+#define BADGE_DY2 3
+
+// Icone de l'activite, dans sa couleur, au centre d'un cercle de la couleur
+// de l'intensite. Decalage de chaque icone pour la centrer visuellement.
+static void draw_activity_badge(GContext *ctx, GPoint badge, int activity,
+                                int level) {
+  static const int8_t badge_dx[ACTIVITY_COUNT] = {BADGE_DX0, BADGE_DX1, BADGE_DX2};
+  static const int8_t badge_dy[ACTIVITY_COUNT] = {BADGE_DY0, BADGE_DY1, BADGE_DY2};
+  static const GColor ring_colors[5] = {
+    COLOR_LEVEL_1, COLOR_LEVEL_2, COLOR_LEVEL_3, COLOR_LEVEL_4, COLOR_LEVEL_5
+  };
+  if (activity < 0 || activity >= ACTIVITY_COUNT) {
+    return;
+  }
+  graphics_context_set_stroke_color(
+      ctx, (level >= 1 && level <= 5) ? ring_colors[level - 1]
+                                      : GColorLightGray);
+  graphics_context_set_stroke_width(ctx, 4);
+  graphics_draw_circle(ctx, badge, 29);
+  graphics_context_set_stroke_width(ctx, 1);
+  draw_activity_emoji(ctx, (Activity) activity,
+      GRect(badge.x - 30 + badge_dx[activity],
+            badge.y - 26 + badge_dy[activity], 60, 50),
+      activity_color(activity));
+}
+
+static void draw_summary_tile(GContext *ctx, GRect r, int icon,
+                              const char *value, const char *unit);
+static int16_t draw_zone_bar(GContext *ctx, int16_t y,
+                             const uint32_t *totals, GColor label_color);
+static int16_t draw_zone_ribbon(GContext *ctx, int16_t y,
+                                const JournalSession *d, GColor label_color);
+
 static void detail_layer_update_proc(Layer *layer, GContext *ctx) {
   GRect bounds = layer_get_bounds(layer);
   GRect scroll_frame = GRect(
@@ -3948,86 +3991,94 @@ static void detail_layer_update_proc(Layer *layer, GContext *ctx) {
   snprintf(date_text, sizeof(date_text), "%s · %s",
            day_text, session_clock_text);
 
-  GFont date_time_font = fonts_get_system_font(FONT_KEY_GOTHIC_28_BOLD);
-
-
-
-
   graphics_context_set_fill_color(ctx, GColorWhite);
   graphics_fill_rect(ctx, bounds, 0, GCornerNone);
 
+  // En-tete comme le resume : nom, date et heure, icone dans son cercle.
+  const int16_t title_width = bounds.size.w - 72;
+  const char *title = tr(STR_ACTIVITY_WALK + d->activity);
+  GFont title_font = s_summary_font;
+  if (graphics_text_layout_get_content_size(
+          title, title_font, GRect(0, 0, 400, 50),
+          GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft).w >
+      title_width) {
+    title_font = fonts_get_system_font(FONT_KEY_GOTHIC_28_BOLD);
+  }
   graphics_context_set_text_color(ctx, GColorBlack);
   graphics_draw_text(
-      ctx,
-      tr(STR_ACTIVITY_WALK + d->activity),
-      s_summary_font,
-      GRect(6, scroll_frame.origin.y + 4, bounds.size.w - 12, 44),
-      GTextOverflowModeTrailingEllipsis,
-      GTextAlignmentLeft,
-      NULL);
+      ctx, title, title_font,
+      GRect(6, scroll_frame.origin.y + 4, title_width, 44),
+      GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft, NULL);
+  graphics_context_set_text_color(ctx, SECONDARY_TEXT_COLOR);
+  draw_clock_small_suffix(
+      ctx, date_text, fonts_get_system_font(FONT_KEY_GOTHIC_24_BOLD),
+      GRect(6, scroll_frame.origin.y + 44, title_width, 30),
+      GTextAlignmentLeft);
+  draw_activity_badge(
+      ctx, GPoint(bounds.size.w - 34, scroll_frame.origin.y + 36),
+      d->activity, (int) d->level);
 
-  snprintf(
-      text, sizeof(text), "%02d:%02d min",
-      (int) (d->active_seconds / 60),
-      (int) (d->active_seconds % 60));
-  draw_detail_line(
-      ctx, y, date_text, "", tr(STR_LABEL_DATE),
-      date_time_font);
-  y += step;
-
-  draw_detail_line(
-      ctx, y, text, "", tr(STR_LABEL_DURATION), value_font);
-  y += step;
-
-  snprintf(
-      text, sizeof(text), "%02d:%02d min",
-      (int) (d->total_seconds / 60),
-      (int) (d->total_seconds % 60));
-  draw_detail_line(
-      ctx, y, text, "", tr(STR_SUMMARY_TOTAL_TIME), value_font);
-  y += step;
-
-  if (!is_training) {
-    uint32_t hundredths = (uint32_t)
-        get_distance_hundredths((int) d->distance_m);
-
-    snprintf(
-        text, sizeof(text), "%lu.%02lu",
-        (unsigned long) (hundredths / 100),
-        (unsigned long) (hundredths % 100));
-    draw_detail_line(
-        ctx, y, text, get_distance_unit(),
-        tr(STR_LABEL_DISTANCE), value_font);
-    y += step;
-
-    snprintf(text, sizeof(text), "%lu",
-             (unsigned long) d->steps);
-    draw_detail_line(
-        ctx, y, text, tr(STR_UNIT_STEPS),
-        tr(STR_LABEL_STEPS), value_font);
-    y += step;
+  // Bilan en quatre cases.
+  y = scroll_frame.origin.y + 82;
+  {
+    char duration_text[16];
+    char second_text[16];
+    char avg_text[16];
+    char calories_text[16];
+    int minutes = d->active_seconds / 60;
+    int seconds = d->active_seconds % 60;
+    if (minutes >= 60) {
+      snprintf(duration_text, sizeof(duration_text), "%d:%02d:%02d",
+               minutes / 60, minutes % 60, seconds);
+    } else {
+      snprintf(duration_text, sizeof(duration_text), "%02d:%02d",
+               minutes, seconds);
+    }
+    snprintf(avg_text, sizeof(avg_text), "%s", "--");
+    if (d->avg_bpm > 0) {
+      snprintf(avg_text, sizeof(avg_text), "%d", (int) d->avg_bpm);
+    }
+    snprintf(calories_text, sizeof(calories_text), "%d", (int) d->calories);
+    const int16_t tile_w = 91;
+    const int16_t tile_h = 38;
+    draw_summary_tile(ctx, GRect(6, y, tile_w, tile_h), -1,
+                      duration_text, "");
+    if (is_training) {
+      snprintf(second_text, sizeof(second_text), "%s", "--");
+      if (d->max_bpm > 0) {
+        snprintf(second_text, sizeof(second_text), "%d", (int) d->max_bpm);
+      }
+      draw_summary_tile(ctx, GRect(103, y, tile_w, tile_h),
+                        TIMELINE_MARKER_ZONE, second_text, "max");
+    } else {
+      uint32_t hundredths = (uint32_t)
+          get_distance_hundredths((int) d->distance_m);
+      snprintf(second_text, sizeof(second_text), "%lu.%02lu",
+               (unsigned long) (hundredths / 100),
+               (unsigned long) (hundredths % 100));
+      draw_summary_tile(ctx, GRect(103, y, tile_w, tile_h),
+                        TIMELINE_MARKER_DISTANCE, second_text,
+                        get_distance_unit());
+    }
+    draw_summary_tile(ctx, GRect(6, y + tile_h + 6, tile_w, tile_h),
+                      TIMELINE_MARKER_ZONE, avg_text, "bpm");
+    draw_summary_tile(ctx, GRect(103, y + tile_h + 6, tile_w, tile_h),
+                      TIMELINE_MARKER_CALORIES, calories_text, "kcal");
+    y += 2 * tile_h + 6 + 12;
   }
 
-  if (d->avg_bpm > 0) {
-    snprintf(text, sizeof(text), "%d", (int) d->avg_bpm);
-    draw_detail_line(
-        ctx, y, text, "bpm", tr(STR_SUMMARY_HR_AVG), value_font);
-    y += step;
+  // Temps par zone, puis leur deroule dans le temps.
+  {
+    uint32_t totals[JOURNAL_ZONE_COUNT];
+    for (int i = 0; i < JOURNAL_ZONE_COUNT; i++) {
+      totals[i] = d->zone_seconds[i];
+    }
+    y = draw_zone_bar(ctx, y, totals, SECONDARY_TEXT_COLOR);
+    y = draw_zone_ribbon(ctx, y, d, SECONDARY_TEXT_COLOR);
   }
-
-  if (d->max_bpm > 0) {
-    snprintf(text, sizeof(text), "%d", (int) d->max_bpm);
-    draw_detail_line(
-        ctx, y, text, "bpm", tr(STR_SUMMARY_HR_MAX), value_font);
-    y += step;
-  }
-
-  if (d->calories > 0) {
-    snprintf(text, sizeof(text), "%d", (int) d->calories);
-    draw_detail_line(
-        ctx, y, text, "kcal", tr(STR_SUMMARY_CALORIES), value_font);
-    y += step;
-  }
+  graphics_context_set_stroke_color(ctx, GColorLightGray);
+  graphics_draw_line(ctx, GPoint(6, y - 4), GPoint(194, y - 4));
+  y += 4;
 
   if (d->feeling > 0) {
     draw_detail_line(
@@ -4042,17 +4093,19 @@ static void detail_layer_update_proc(Layer *layer, GContext *ctx) {
     y += step;
   }
 
-  for (int i = 0; i < JOURNAL_ZONE_COUNT; i++) {
-    if (d->zone_seconds[i] > 0) {
-      snprintf(
-          text, sizeof(text), "%d:%02d min",
-          (int) (d->zone_seconds[i] / 60),
-          (int) (d->zone_seconds[i] % 60));
-      draw_detail_line(
-          ctx, y, text, "",
-          tr(STR_WORKOUT_ZONE_1 + i), value_font);
-      y += step;
-    }
+  snprintf(
+      text, sizeof(text), "%02d:%02d min",
+      (int) (d->total_seconds / 60),
+      (int) (d->total_seconds % 60));
+  draw_detail_line(
+      ctx, y, text, "", tr(STR_SUMMARY_TOTAL_TIME), value_font);
+  y += step;
+
+  if (!is_training) {
+    snprintf(text, sizeof(text), "%lu", (unsigned long) d->steps);
+    draw_detail_line(
+        ctx, y, text, tr(STR_UNIT_STEPS), tr(STR_LABEL_STEPS), value_font);
+    y += step;
   }
 
   int achievement = journal_top_achievement(d->achievements);
@@ -4881,19 +4934,20 @@ static void draw_summary_tile(GContext *ctx, GRect r, int icon,
 }
 
 // Barre du temps passe dans chaque zone, aux couleurs des zones.
-static int16_t draw_summary_zone_bar(GContext *ctx, int16_t y) {
+static int16_t draw_zone_bar(GContext *ctx, int16_t y,
+                             const uint32_t *totals, GColor label_color) {
   static const GColor colors[JOURNAL_ZONE_COUNT] = {
     COLOR_LEVEL_1, COLOR_LEVEL_2, COLOR_LEVEL_3, COLOR_LEVEL_4, COLOR_LEVEL_5
   };
   uint32_t total = 0;
   for (int i = 0; i < JOURNAL_ZONE_COUNT; i++) {
-    total += s_zone_totals_seconds[i];
+    total += totals[i];
   }
   if (total == 0) {
     return y;
   }
 
-  graphics_context_set_text_color(ctx, s_summary_label_color);
+  graphics_context_set_text_color(ctx, label_color);
   graphics_draw_text(ctx, tr(STR_LABEL_ZONE_HISTORY),
       fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD),
       GRect(6, y, 188, 22),
@@ -4907,15 +4961,76 @@ static int16_t draw_summary_zone_bar(GContext *ctx, int16_t y) {
   int16_t x = bar_x;
   uint32_t cumulated = 0;
   for (int i = 0; i < JOURNAL_ZONE_COUNT; i++) {
-    if (s_zone_totals_seconds[i] == 0) {
+    if (totals[i] == 0) {
       continue;
     }
-    cumulated += s_zone_totals_seconds[i];
+    cumulated += totals[i];
     int16_t next_x = bar_x + (int16_t) ((uint64_t) cumulated * bar_w / total);
     graphics_context_set_fill_color(ctx, colors[i]);
     graphics_fill_rect(ctx, GRect(x, bar_y, next_x - x, bar_h), 0,
                        GCornerNone);
     x = next_x;
+  }
+  graphics_context_set_stroke_color(ctx, GColorBlack);
+  graphics_draw_rect(ctx, GRect(bar_x, bar_y, bar_w, bar_h));
+  return bar_y + bar_h + 10;
+}
+
+static int16_t draw_summary_zone_bar(GContext *ctx, int16_t y) {
+  return draw_zone_bar(ctx, y, s_zone_totals_seconds, s_summary_label_color);
+}
+
+// Deroule des zones : une bande dans l'ordre chronologique, reconstruite a
+// partir des changements de zone enregistres.
+static int16_t draw_zone_ribbon(GContext *ctx, int16_t y,
+                                const JournalSession *d, GColor label_color) {
+  static const GColor colors[JOURNAL_ZONE_COUNT] = {
+    COLOR_LEVEL_1, COLOR_LEVEL_2, COLOR_LEVEL_3, COLOR_LEVEL_4, COLOR_LEVEL_5
+  };
+  uint32_t end = d->active_seconds;
+  int zone_events = 0;
+  for (int i = 0; i < d->event_count; i++) {
+    if (d->events[i].type == JE_ZONE) {
+      zone_events++;
+    }
+  }
+  if (zone_events == 0 || end == 0) {
+    return y;
+  }
+
+  graphics_context_set_text_color(ctx, label_color);
+  graphics_draw_text(ctx, tr(STR_LABEL_ZONE_TIMELINE),
+      fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD),
+      GRect(6, y, 188, 22),
+      GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft, NULL);
+
+  const int16_t bar_x = 6;
+  const int16_t bar_w = 188;
+  const int16_t bar_y = y + 24;
+  const int16_t bar_h = 18;
+  for (int i = 0; i < d->event_count; i++) {
+    const JournalEvent *e = &d->events[i];
+    if (e->type != JE_ZONE || e->value >= JOURNAL_ZONE_COUNT) {
+      continue;
+    }
+    uint32_t next = end;
+    for (int k = i + 1; k < d->event_count; k++) {
+      if (d->events[k].type == JE_ZONE) {
+        next = d->events[k].seconds;
+        break;
+      }
+    }
+    uint32_t from = e->seconds < end ? e->seconds : end;
+    if (next > end) {
+      next = end;
+    }
+    int16_t x0 = bar_x + (int16_t) ((uint64_t) from * bar_w / end);
+    int16_t x1 = bar_x + (int16_t) ((uint64_t) next * bar_w / end);
+    if (x1 > x0) {
+      graphics_context_set_fill_color(ctx, colors[e->value]);
+      graphics_fill_rect(ctx, GRect(x0, bar_y, x1 - x0, bar_h), 0,
+                         GCornerNone);
+    }
   }
   graphics_context_set_stroke_color(ctx, GColorBlack);
   graphics_draw_rect(ctx, GRect(bar_x, bar_y, bar_w, bar_h));
@@ -4992,12 +5107,6 @@ static int16_t draw_summary_heart_curve(GContext *ctx, int16_t y) {
   return area.origin.y + area.size.h + 10;
 }
 
-#define BADGE_DX0 1
-#define BADGE_DY0 0
-#define BADGE_DX1 1
-#define BADGE_DY1 1
-#define BADGE_DX2 2
-#define BADGE_DY2 3
 static void summary_layer_update_proc(Layer *layer, GContext *ctx) {
   GRect bounds = layer_get_bounds(layer);
   bool too_long = !session_duration_supported();
@@ -5154,25 +5263,9 @@ static void summary_layer_update_proc(Layer *layer, GContext *ctx) {
     title_font = fonts_get_system_font(FONT_KEY_GOTHIC_28_BOLD);
   }
 
-  // Decalage de chaque icone pour la centrer dans son cercle.
-  static const int8_t badge_dx[ACTIVITY_COUNT] = {BADGE_DX0, BADGE_DX1, BADGE_DX2};
-  static const int8_t badge_dy[ACTIVITY_COUNT] = {BADGE_DY0, BADGE_DY1, BADGE_DY2};
-  GPoint badge = GPoint(bounds.size.w - 34, scroll_frame.origin.y + 36);
-  // Le cercle prend la couleur de l'intensite, l'icone celle de l'activite.
-  static const GColor ring_colors[5] = {
-    COLOR_LEVEL_1, COLOR_LEVEL_2, COLOR_LEVEL_3, COLOR_LEVEL_4, COLOR_LEVEL_5
-  };
-  int ring_level = (int) s_journal.level;
-  graphics_context_set_stroke_color(
-      ctx, (ring_level >= 1 && ring_level <= 5)
-               ? ring_colors[ring_level - 1] : GColorLightGray);
-  graphics_context_set_stroke_width(ctx, 4);
-  graphics_draw_circle(ctx, badge, 29);
-  graphics_context_set_stroke_width(ctx, 1);
-  draw_activity_emoji(ctx, s_selected_activity,
-      GRect(badge.x - 30 + badge_dx[s_selected_activity],
-            badge.y - 26 + badge_dy[s_selected_activity], 60, 50),
-      activity_color(s_selected_activity));
+  draw_activity_badge(
+      ctx, GPoint(bounds.size.w - 34, scroll_frame.origin.y + 36),
+      s_selected_activity, (int) s_journal.level);
 
   graphics_context_set_text_color(ctx, s_summary_value_color);
   graphics_draw_text(
@@ -5420,61 +5513,129 @@ static void save_layer_update_proc(Layer *layer, GContext *ctx) {
 
   const char *warning = s_save_error ? tr(STR_SAVE_ERROR)
       : (s_save_full ? tr(STR_SAVE_REPLACE_WARNING) : "");
-  const char *title = tr(STR_SAVE_QUESTION);
-  const int16_t text_width = content_width - 16;
-  const int16_t gap = warning[0] != '\0' ? 12 : 0;
 
-  GSize title_size = graphics_text_layout_get_content_size(
-      title, title_font, GRect(0, 0, text_width, 1000),
-      GTextOverflowModeWordWrap, GTextAlignmentCenter);
+  // En-tete comme le resume : nom et icone dans le cercle de l'intensite.
+  const char *activity_name = tr(STR_ACTIVITY_WALK + s_selected_activity);
+  const int16_t name_width = content_width - 70;
+  GFont name_font = s_summary_font;
+  if (graphics_text_layout_get_content_size(
+          activity_name, name_font, GRect(0, 0, 400, 50),
+          GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft).w >
+      name_width) {
+    name_font = fonts_get_system_font(FONT_KEY_GOTHIC_28_BOLD);
+  }
+  graphics_context_set_text_color(ctx, GColorBlack);
+  graphics_draw_text(
+      ctx, activity_name, name_font, GRect(6, 4, name_width, 44),
+      GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft, NULL);
+  draw_activity_badge(ctx, GPoint(content_width - 34, 36),
+                      s_selected_activity, (int) s_journal.level);
 
-  GSize message_size = GSize(0, 0);
   if (warning[0] != '\0') {
-    message_size = graphics_text_layout_get_content_size(
-        warning, message_font, GRect(0, 0, text_width, 1000),
+    // Journal plein ou echec : le message prend la place de la carte.
+    GRect box = GRect(6, 76, content_width - 12, 96);
+    graphics_context_set_stroke_color(ctx, GColorBlack);
+    graphics_draw_round_rect(ctx, box, 6);
+    GFont warning_font = message_font;
+    if (graphics_text_layout_get_content_size(
+            warning, warning_font, GRect(0, 0, box.size.w - 12, 1000),
+            GTextOverflowModeWordWrap, GTextAlignmentCenter).h >
+        box.size.h - 8) {
+      warning_font = fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD);
+    }
+    GSize warning_size = graphics_text_layout_get_content_size(
+        warning, warning_font, GRect(0, 0, box.size.w - 12, 1000),
         GTextOverflowModeWordWrap, GTextAlignmentCenter);
+    graphics_context_set_text_color(ctx, GColorBlack);
+    graphics_draw_text(
+        ctx, warning, warning_font,
+        GRect(box.origin.x + 6,
+              box.origin.y + (box.size.h - warning_size.h) / 2 - 3,
+              box.size.w - 12, box.size.h),
+        GTextOverflowModeWordWrap, GTextAlignmentCenter, NULL);
+  } else {
+    // Carte recapitulative : duree, distance ou coeur moyen, intensite.
+    GRect card = GRect(6, 76, content_width - 12, 96);
+    graphics_context_set_stroke_color(ctx, GColorBlack);
+    graphics_draw_round_rect(ctx, card, 6);
+
+    char duration_text[16];
+    int minutes = s_elapsed_seconds / 60;
+    int seconds = s_elapsed_seconds % 60;
+    if (minutes >= 60) {
+      snprintf(duration_text, sizeof(duration_text), "%d:%02d:%02d",
+               minutes / 60, minutes % 60, seconds);
+    } else {
+      snprintf(duration_text, sizeof(duration_text), "%02d:%02d",
+               minutes, seconds);
+    }
+    GFont value_font = fonts_get_system_font(FONT_KEY_GOTHIC_28_BOLD);
+    GFont unit_font = fonts_get_system_font(FONT_KEY_GOTHIC_14_BOLD);
+    graphics_context_set_text_color(ctx, GColorBlack);
+    draw_summary_clock_icon(ctx, GPoint(card.origin.x + 16, card.origin.y + 20));
+    graphics_draw_text(
+        ctx, duration_text, value_font,
+        GRect(card.origin.x + 30, card.origin.y + 3, card.size.w - 34, 34),
+        GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft, NULL);
+
+    char second_text[16];
+    const char *second_unit;
+    int second_icon;
+    if (s_selected_activity == ACTIVITY_TRAINING) {
+      int average_bpm = get_average_bpm();
+      if (average_bpm > 0) {
+        snprintf(second_text, sizeof(second_text), "%d", average_bpm);
+      } else {
+        snprintf(second_text, sizeof(second_text), "--");
+      }
+      second_unit = "bpm";
+      second_icon = TIMELINE_MARKER_ZONE;
+    } else {
+      int hundredths = get_distance_hundredths(get_distance_meters());
+      snprintf(second_text, sizeof(second_text), "%d.%02d",
+               hundredths / 100, hundredths % 100);
+      second_unit = get_distance_unit();
+      second_icon = TIMELINE_MARKER_DISTANCE;
+    }
+    timeline_draw_marker(
+        ctx, GPoint(card.origin.x + 16, card.origin.y + 52),
+        (TimelineMarker) second_icon, GColorBlack);
+    GSize second_size = graphics_text_layout_get_content_size(
+        second_text, value_font, GRect(0, 0, 200, 34),
+        GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft);
+    graphics_draw_text(
+        ctx, second_text, value_font,
+        GRect(card.origin.x + 30, card.origin.y + 35, second_size.w + 2, 34),
+        GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft, NULL);
+    graphics_draw_text(
+        ctx, second_unit, unit_font,
+        GRect(card.origin.x + 32 + second_size.w, card.origin.y + 51, 40, 18),
+        GTextOverflowModeTrailingEllipsis, GTextAlignmentLeft, NULL);
+
+    static const GColor level_colors[5] = {
+      COLOR_LEVEL_1, COLOR_LEVEL_2, COLOR_LEVEL_3, COLOR_LEVEL_4,
+      COLOR_LEVEL_5
+    };
+    int level = (int) s_journal.level;
+    const int16_t square_w = (card.size.w - 16 - 4 * 4) / 5;
+    for (int i = 0; i < 5; i++) {
+      GRect square = GRect(card.origin.x + 8 + i * (square_w + 4),
+                           card.origin.y + 74, square_w, 12);
+      if (i < level) {
+        graphics_context_set_fill_color(ctx, level_colors[i]);
+        graphics_fill_rect(ctx, square, 2, GCornersAll);
+      }
+      graphics_draw_round_rect(ctx, square, 2);
+    }
   }
 
-  int16_t title_height = title_size.h + 4;
-  int16_t message_height =
-      warning[0] != '\0' ? message_size.h + 4 : 0;
-
-  const int16_t title_y = warning[0] != '\0'
-      ? 16
-      : (bounds.size.h - title_height) / 2;
-  const int16_t message_top = title_y + title_height + gap;
-  const int16_t message_bottom = bounds.size.h - 16;
-  const int16_t available_height = message_bottom - message_top;
-
-  if (warning[0] != '\0' && message_height > available_height) {
-    message_font = fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD);
-    message_size = graphics_text_layout_get_content_size(
-        warning, message_font, GRect(0, 0, text_width, 1000),
-        GTextOverflowModeWordWrap, GTextAlignmentCenter);
-    message_height = message_size.h + 4;
-  }
-
+  // La question, en bas, entre les icones Haut et Bas.
+  const char *title = tr(STR_SAVE_QUESTION);
   graphics_context_set_text_color(ctx, GColorBlack);
   graphics_draw_text(
       ctx, title, title_font,
-      GRect(8, title_y, text_width, title_height),
-      GTextOverflowModeWordWrap, GTextAlignmentCenter, NULL);
-
-  if (warning[0] != '\0') {
-    // Centre le message entre les icones Haut et Bas.
-    const int16_t icons_center_y =
-        (EFFORT_ICON_UP_CENTER_Y + EFFORT_ICON_DOWN_CENTER_Y) / 2;
-    int16_t message_y = icons_center_y - message_height / 2;
-    if (message_y < message_top) {
-      message_y = message_top;
-    }
-
-    graphics_draw_text(
-        ctx, warning, message_font,
-        GRect(8, message_y, text_width, message_bottom - message_y),
-        GTextOverflowModeWordWrap, GTextAlignmentCenter, NULL);
-  }
-
+      GRect(4, bounds.size.h - 48, content_width - 8, 40),
+      GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter, NULL);
 }
 
 static void save_up_click_handler(
