@@ -1,0 +1,21 @@
+Allure 1.2.0
+
+FR
+- Écran Musique : lecture, pause et morceau suivant depuis la montre (Android).
+- Suspension automatique, en option : la séance se met en pause quand tu t'arrêtes et reprend toute seule.
+- Nouveau résumé de fin de séance : bilan en 4 cases, temps par zone et courbe cardiaque de toute la séance.
+- Frise plus lisible, et désactivable dans les réglages.
+- Journal repensé : présentation du résumé, déroulé des zones et bilan des 7 derniers jours.
+- Objectif de séance visible pendant l'effort (pas ou distance).
+- Compte à rebours animé, effort ressenti en couleur, écrans de pause rayés.
+- Meilleure autonomie : l'écran, le capteur cardiaque et l'accéléromètre travaillent moins.
+
+EN
+- Music screen: play, pause and skip tracks from your wrist (Android).
+- Optional automatic suspension: the session pauses when you stop and resumes on its own.
+- New end-of-session summary: four overview tiles, time per zone and the heart-rate curve of the whole session.
+- Clearer timeline, which can now be turned off in the settings.
+- Redesigned Journal: summary layout, zone ribbon and totals of the last 7 days.
+- Session goal shown while you move (steps or distance).
+- Animated countdown, colored effort check-in, striped pause screens.
+- Better battery life: the screen, heart-rate sensor and accelerometer work less.

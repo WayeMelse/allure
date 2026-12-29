@@ -7,28 +7,46 @@ Français : [README.fr.md](README.fr.md)
 
 ## Features
 
-- Three activities: walk, run, workout, with a 3-second countdown.
+- Three activities: walk, run, workout, with a 3-second countdown shown as
+  a ring that empties in the activity colour.
 - Live heart rate. The top half of the screen changes colour with your effort
   zone (five zones, as a percentage of your estimated maximum heart rate).
 - Duration, steps, distance, pace and speed. Press the down button to switch.
+  When a session goal is set on the phone (steps or distance), a bar on the
+  matching screen fills toward it and turns green once it is reached.
+- Pause or automatic suspension stripes the clock band, so the state is
+  visible at a glance.
 - Heart-rate graph with a selectable window: 15 min, 30 min, 1 h or the
   whole session (Unlimited, the default). Windows use active time, excluding
   pauses. Before the selected duration is reached, the available session
-  history fills the graph.
+  history fills the graph. Pale zone colours sit behind the curve, and the
+  curve is averaged over 60 columns so long sessions stay readable.
 - A chronological history of up to eight heart-rate-zone passages replaces
   the pace graph. Columns share the available width, grow with passage
-  duration and use the zone colours. The vertical scale adjusts in 2-minute
+  duration and use the zone colours. The vertical scale adjusts in 1-minute
   increments; a new passage beyond the eighth removes the oldest column.
-- Effort check-in at the end of a session (relaxed to exhausting). The
-  summary background colour combines your answer with your average
-  heart-rate zone.
-- Session summary: effort, average and maximum heart rate, estimated
-  calories.
+- Music screen (optional, Android phones): shows the track playing on the
+  phone. On this screen the middle button plays or pauses and a long press
+  on Down skips to the next track.
+- Automatic suspension (optional): walking and running pause after 15 seconds
+  without steps; workouts pause when the wrist is still and the heart rate
+  drops, or after a minute back in the blue zone. The session resumes on its
+  own when you move again or your heart rate rises.
+- Effort check-in at the end of a session (relaxed to exhausting), each
+  answer with the colour of its intensity level.
+- Session summary: the activity icon in a ring of the intensity colour, four
+  tiles (duration, distance or maximum heart rate, average heart rate,
+  calories), time spent in each zone, the heart-rate curve of the whole
+  session, then effort, intensity and pace details.
 - End-of-session timeline with perceived effort, an achievement when earned,
-  zone passages, distance and calorie milestones, and start/end times.
+  zone passages, distance and calorie milestones, and start/end times. A
+  line in the side bar links the markers, and zone changes are coloured.
+  The timeline can be turned off on the phone.
 - A Journal holding up to seven saved sessions, with detailed metrics and
-  time per zone. Saving when full asks for confirmation before replacing
-  the oldest session.
+  time per zone. Each entry uses the summary layout and adds a ribbon of the
+  zones in chronological order. The top of the Journal shows the sessions
+  and distance of the last 7 days, with a bar toward the weekly goal. Saving
+  when full asks for confirmation before replacing the oldest session.
 - Settings on the phone: units (metric or imperial), clock (12-hour with
   optional AM/PM, or 24-hour with or without the leading zero), alerts
   (vibration and sound), sex, age, height and weight, plus an optional

@@ -9,19 +9,20 @@ Allure is an activity tracker for the Pebble Time 2 that turns your heart rate i
 * Three activities: walk, run and workout.
 * Live heart rate with 5 effort zones, each with its own color.
 * Large numbers, easy to read while moving.
-* Walk and run: switch between duration, steps, distance, pace and speed with one button.
-* Workout: a simple view with duration and heart rate only.
-* End of session: rate your effort, from relaxed to exhausting.
-* Session summary: effort, average and maximum heart rate, estimated calories. The summary color follows your effort.
-* Metric or imperial units (km, mi, kg, lb), chosen on your phone.
-* Optional 12-hour clock, with or without AM/PM, chosen on your phone.
+* Duration, steps, distance, pace and speed: switch with one button.
+* Heart-rate graph over the zone colors, and a history of your zone passages.
+* Session goal (steps or distance): a bar fills up and turns green once reached.
+* Music screen: play, pause and skip tracks from your wrist (Android phones).
+* Optional automatic suspension when you stop.
+* End of session: rate your effort, replay the key moments on a timeline, then read a summary with the heart-rate curve and the time spent in each zone.
+* Journal of your last 7 sessions, with the totals of the last 7 days and achievements to unlock.
+* Metric or imperial units, 12- or 24-hour clock, vibration and sound alerts.
 * Zones and calories adapt to your age, sex, height and weight, all set from the settings page on your phone.
-* Optional custom step length for walking and running, for a more accurate distance.
 * Available in English, French, German, Spanish, Italian and Portuguese.
 
 Requires a Pebble Time 2 with the heart rate sensor enabled.
 
-This is a beta version. Heart rate zones, distance and calories are estimates, and Allure is not a medical device.
+Heart rate zones, distance and calories are estimates, and Allure is not a medical device.
 
 Author: WayeM
 

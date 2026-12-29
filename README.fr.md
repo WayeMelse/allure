@@ -9,28 +9,50 @@ English: [README.md](README.md)
 ## Fonctions
 
 - Trois activités : marche, course, entraînement, avec un compte à rebours de
-  3 secondes.
+  3 secondes, sous forme d'anneau qui se vide dans la couleur de l'activité.
 - Fréquence cardiaque en direct. La moitié haute de l'écran change de couleur
   selon la zone d'effort (cinq zones, en pourcentage de ta fréquence maximale
   estimée).
 - Durée, pas, distance, allure et vitesse. Le bouton du bas change de métrique.
+  Si un objectif de séance est réglé sur le téléphone (pas ou distance), une
+  barre se remplit vers lui sur l'écran correspondant et passe au vert une
+  fois l'objectif atteint.
+- En pause ou en suspension automatique, le bandeau de l'heure est rayé :
+  l'état se voit d'un coup d'œil.
 - Graphique de fréquence cardiaque réglable : 15 min, 30 min, 1 h ou toute la
   séance (Illimité, par défaut). Les fenêtres utilisent le temps actif, hors
   pauses. Avant d'atteindre la durée choisie, les données disponibles occupent
-  toute la largeur du graphique.
+  toute la largeur du graphique. Les zones apparaissent en couleurs pâles
+  derrière la courbe, et la courbe est moyennée sur 60 colonnes pour rester
+  lisible sur les longues séances.
 - Historique chronologique de huit passages en zone cardiaque au maximum,
   à la place du graphique d'allure. Les colonnes se partagent la largeur,
   grandissent avec la durée du passage et prennent la couleur de sa zone.
-  L'échelle verticale progresse par paliers de 2 minutes ; au neuvième
+  L'échelle verticale progresse par paliers d'une minute ; au neuvième
   passage, la plus ancienne colonne disparaît.
-- Bilan d'effort en fin de séance (de tranquille à épuisant). La couleur du
-  fond du résumé combine ta réponse et ta zone cardiaque moyenne.
-- Résumé de séance : effort, fréquence cardiaque moyenne et maximale,
-  calories estimées.
+- Écran Musique (facultatif, téléphones Android) : il montre le morceau en
+  cours sur le téléphone. Sur cet écran, le bouton du milieu met en lecture
+  ou en pause, et un appui long sur Bas passe au morceau suivant.
+- Suspension automatique (facultative) : la marche et la course se suspendent
+  après 15 secondes sans pas ; l'entraînement quand le poignet ne bouge plus
+  et que le cœur redescend, ou après une minute revenu en zone bleue. La
+  séance reprend toute seule quand tu bouges de nouveau ou que ton cœur
+  remonte.
+- Bilan d'effort en fin de séance (de tranquille à épuisant), chaque réponse
+  avec la couleur de son niveau d'intensité.
+- Résumé de séance : l'icône de l'activité dans un cercle de la couleur de
+  l'intensité, quatre cases (durée, distance ou fréquence maximale, fréquence
+  moyenne, calories), le temps passé dans chaque zone, la courbe cardiaque de
+  toute la séance, puis l'effort, l'intensité et le détail de l'allure.
 - Frise de fin de séance : effort ressenti, succès obtenu le cas échéant,
   passages en zone, jalons de distance et de calories, heures de début et de fin.
+  Un trait relie les repères dans la barre latérale et les changements de
+  zone sont en couleur. La frise peut être désactivée sur le téléphone.
 - Journal de sept séances enregistrées au maximum, avec leurs métriques
-  détaillées et les temps par zone. Lorsqu'il est plein, une confirmation
+  détaillées et les temps par zone. Chaque séance reprend la présentation du
+  résumé et ajoute une bande des zones dans l'ordre chronologique. En tête du
+  Journal, les séances et la distance des 7 derniers jours, avec une barre
+  vers l'objectif de la semaine. Lorsqu'il est plein, une confirmation
   précède le remplacement de la plus ancienne séance.
 - Réglages sur le téléphone : unités (métriques ou impériales), horloge
   (12 heures avec AM/PM facultatif, ou 24 heures avec ou sans zéro devant
