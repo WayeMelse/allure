@@ -591,7 +591,7 @@ static void menu_layer_update_proc(Layer *layer, GContext *ctx) {
       graphics_context_set_text_color(ctx, text_color);
       graphics_draw_text(
           ctx,
-          "Journal",
+          tr(STR_LABEL_JOURNAL),
           fonts_get_system_font(FONT_KEY_GOTHIC_24_BOLD),
           GRect(76, row_y + 10, bounds.size.w - 82, 32),
           GTextOverflowModeTrailingEllipsis,
@@ -2609,7 +2609,7 @@ static void journal_layer_update_proc(Layer *layer, GContext *ctx) {
 
   for (int offset = 0; offset <= 1; offset++) {
     draw_text_small_min(
-        ctx, "Journal",
+        ctx, tr(STR_LABEL_JOURNAL),
         fonts_get_system_font(FONT_KEY_GOTHIC_28_BOLD),
         GRect(offset, 4, bounds.size.w, 32),
         GTextOverflowModeTrailingEllipsis, GTextAlignmentCenter);
@@ -5365,8 +5365,6 @@ static void summary_layer_update_proc(Layer *layer, GContext *ctx) {
   int calories = get_session_calories();
   snprintf(calories_text, sizeof(calories_text), "%d", calories);
 
-  // Entrainement : on masque les valeurs non mesurees.
-  bool hide_unmeasured = (s_selected_activity == ACTIVITY_TRAINING);
 
   GRect scroll_frame = GRect(0, -s_summary_scroll_offset, bounds.size.w, 600);
 
@@ -5402,11 +5400,6 @@ static void summary_layer_update_proc(Layer *layer, GContext *ctx) {
       NULL);
 
   GFont value_font = s_summary_font;
-  GFont message_font = fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD);
-  GFont bpm_font_avg = (average_bpm > 0) ? value_font : message_font;
-  GFont bpm_font_max = (s_bpm_max > 0) ? value_font : message_font;
-  const char *bpm_avg_unit = (average_bpm > 0) ? "bpm" : "";
-  const char *bpm_max_unit = (s_bpm_max > 0) ? "bpm" : "";
 
   // Sans sous-titre, le bilan commence juste sous l'icone.
   int16_t y = scroll_frame.origin.y + 74;
@@ -5503,16 +5496,9 @@ static void summary_layer_update_proc(Layer *layer, GContext *ctx) {
   }
 #endif
 
-  draw_summary_line(ctx, y, duration_text, "", tr(STR_LABEL_DURATION), value_font);
-  draw_summary_separator(ctx, y);
-  y += step;
-
+  // Duree, distance, coeur et calories sont deja dans les cases du bilan.
   if (s_selected_activity != ACTIVITY_TRAINING) {
     draw_summary_line(ctx, y, steps_text, tr(STR_UNIT_STEPS), tr(STR_LABEL_STEPS), value_font);
-    draw_summary_separator(ctx, y);
-    y += step;
-
-    draw_summary_line(ctx, y, distance_text, get_distance_unit(), tr(STR_LABEL_DISTANCE), value_font);
     draw_summary_separator(ctx, y);
     y += step;
 
@@ -5521,26 +5507,6 @@ static void summary_layer_update_proc(Layer *layer, GContext *ctx) {
     y += step;
 
     draw_summary_line(ctx, y, speed_text, get_speed_unit(), tr(STR_SUMMARY_SPEED), value_font);
-    draw_summary_separator(ctx, y);
-    y += step;
-  }
-
-  if (!(hide_unmeasured && average_bpm <= 0)) {
-    draw_summary_line(
-        ctx, y, bpm_avg_text, bpm_avg_unit, tr(STR_SUMMARY_HR_AVG), bpm_font_avg);
-    draw_summary_separator(ctx, y);
-    y += step;
-  }
-
-  if (!(hide_unmeasured && s_bpm_max <= 0)) {
-    draw_summary_line(
-        ctx, y, bpm_max_text, bpm_max_unit, tr(STR_SUMMARY_HR_MAX), bpm_font_max);
-    draw_summary_separator(ctx, y);
-    y += step;
-  }
-
-  if (!(hide_unmeasured && calories <= 0)) {
-    draw_summary_line(ctx, y, calories_text, "kcal", tr(STR_SUMMARY_CALORIES), value_font);
     draw_summary_separator(ctx, y);
     y += step;
   }
